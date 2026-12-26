@@ -1,8 +1,11 @@
 # luany/database
 
+[![Packagist](https://img.shields.io/packagist/v/luany/database)](https://packagist.org/packages/luany/database) [![CI](https://github.com/luany-ecosystem/luany-database/actions/workflows/ci.yml/badge.svg)](https://github.com/luany-ecosystem/luany-database/actions/workflows/ci.yml) [![PHP](https://img.shields.io/packagist/dependency-v/luany/database/php)](https://packagist.org/packages/luany/database) [![License](https://img.shields.io/packagist/l/luany/database)](LICENSE)
+
+**Documentation:** [docs.luany.dev](https://docs.luany.dev) (English · Português)
+
 **PDO connection, fluent Query Builder, Active Record ORM, Relations, Pagination, Soft Deletes, Migration engine, and Seeders for the Luany ecosystem.**
 
-**Version**: v1.1.0 &nbsp;|&nbsp; **PHP**: >= 8.2 &nbsp;|&nbsp; **License**: MIT
 **Author**: António Ambrósio Ngola &nbsp;|&nbsp; **Org**: [luany-ecosystem](https://github.com/luany-ecosystem)
 
 ---
@@ -958,7 +961,6 @@ SQLite uses `INTEGER PRIMARY KEY AUTOINCREMENT` and `CHECK` for enums (foreign k
 are enforced on connections made with `Connection::make()`; a PDO passed to
 `fromPdo()` needs `PRAGMA foreign_keys = ON` itself). SQLite cannot add or drop foreign
 keys on existing tables — the builder says so instead of silently ignoring them.
-
 
 ### MigrationRunner
 
