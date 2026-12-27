@@ -22,13 +22,36 @@ final class Dependencies
      * @param array<int, string> $invalidates tags the statement may have changed
      * @param bool               $writes      true for INSERT, UPDATE, DELETE and unknown statements
      * @param bool               $tracked     false when the statement could not be analysed
+     * @param string|null        $insertedInto a one-row INSERT without an explicit key: the new
+     *                                         row's key is the connection's lastInsertId(), and
+     *                                         row:{table}:{that id} must be invalidated too (a
+     *                                         page may have looked that key up before it existed)
      */
     public function __construct(
         public readonly array $reads = [],
         public readonly array $invalidates = [],
         public readonly bool $writes = false,
         public readonly bool $tracked = true,
+        public readonly ?string $insertedInto = null,
     ) {}
+
+    /**
+     * The tags to invalidate once the statement ran, with the new row's key
+     * when it is known only now (one-row INSERT). Without a key, every row.
+     *
+     * @return array<int, string>
+     */
+    public function invalidatesAfter(?string $lastInsertId): array
+    {
+        if ($this->insertedInto === null) {
+            return $this->invalidates;
+        }
+        $tag = $lastInsertId !== null && $lastInsertId !== '' && $lastInsertId !== '0'
+            ? self::row($this->insertedInto, $lastInsertId)
+            : self::rows($this->insertedInto);
+
+        return array_values(array_unique([...$this->invalidates, $tag]));
+    }
 
     public static function table(string $table): string
     {

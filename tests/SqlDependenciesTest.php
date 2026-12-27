@@ -65,8 +65,11 @@ class SqlDependenciesTest extends TestCase
     {
         return [
             'insert'               => ['INSERT INTO "posts" ("title") VALUES (?)', ['Hi'], ['table:posts']],
-            'insert many'          => ['INSERT INTO "posts" ("title") VALUES (?), (?)', ['a', 'b'], ['table:posts']],
-            'insert select'        => ['INSERT INTO archive (id, title) SELECT id, title FROM posts WHERE old = 1', [], ['table:archive']],
+            'insert many'          => ['INSERT INTO "posts" ("title") VALUES (?), (?)', ['a', 'b'], ['table:posts', 'rows:posts']],
+            'insert select'        => ['INSERT INTO archive (id, title) SELECT id, title FROM posts WHERE old = 1', [], ['table:archive', 'rows:archive']],
+            'insert with its key'  => ['INSERT INTO "posts" ("title", "id") VALUES (lower(?), ?)', ['A', 5], ['table:posts', 'row:posts:5']],
+            'insert, literal key'  => ['INSERT INTO posts (id, title) VALUES (7, ?)', ['a'], ['table:posts', 'rows:posts']],
+            'insert default values'=> ['INSERT INTO "posts" DEFAULT VALUES', [], ['table:posts', 'rows:posts']],
             'upsert pg/sqlite'     => ['INSERT INTO "posts" ("sku", "price") VALUES (?, ?) ON CONFLICT ("sku") DO UPDATE SET "price" = excluded."price"', ['a', 1], ['table:posts', 'rows:posts']],
             'upsert mysql'         => ['INSERT INTO `posts` (`sku`) VALUES (?) ON DUPLICATE KEY UPDATE `sku` = VALUES(`sku`)', ['a'], ['table:posts', 'rows:posts']],
             'replace'              => ['REPLACE INTO posts (id, title) VALUES (?, ?)', [1, 'a'], ['table:posts', 'rows:posts']],
@@ -95,6 +98,17 @@ class SqlDependenciesTest extends TestCase
         $this->assertTrue($deps->writes, $sql);
         $this->assertTrue($deps->tracked);
         $this->assertEqualsCanonicalizing($tags, $deps->invalidates, $sql);
+    }
+
+    public function test_a_one_row_insert_also_invalidates_the_new_row_once_its_key_is_known(): void
+    {
+        $deps = SqlDependencies::analyse('INSERT INTO "posts" ("title") VALUES (?) RETURNING "id"', ['Hi']);
+
+        $this->assertSame('posts', $deps->insertedInto);
+        $this->assertSame(['table:posts'], $deps->invalidates);
+        $this->assertEqualsCanonicalizing(['table:posts', 'row:posts:12'], $deps->invalidatesAfter('12'));
+        $this->assertEqualsCanonicalizing(['table:posts', 'rows:posts'], $deps->invalidatesAfter(null), 'no key: every row');
+        $this->assertNull(SqlDependencies::analyse('UPDATE posts SET a = 1 WHERE id = ?', [1])->insertedInto);
     }
 
     /** @return array<string, array{string}> */

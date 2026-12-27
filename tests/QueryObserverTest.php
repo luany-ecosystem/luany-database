@@ -58,8 +58,9 @@ class TagRecorder implements QueryObserver
         $this->log[] = 'queried';
         $deps = SqlDependencies::analyse($sql, $bindings);
         if ($deps->writes) {
-            $connection->afterCommit(function () use ($deps): void {
-                foreach ($deps->invalidates as $tag) {
+            $tags = $deps->invalidatesAfter($deps->insertedInto !== null ? $connection->lastInsertId() : null);
+            $connection->afterCommit(function () use ($tags): void {
+                foreach ($tags as $tag) {
                     $this->invalidated[] = $tag;
                 }
             });
@@ -160,11 +161,12 @@ class QueryObserverTest extends TestCase
         $this->assertEqualsCanonicalizing(['table:authors', 'table:articles'], $this->recorder->take()[0]);
     }
 
-    public function test_create_invalidates_listings_only(): void
+    public function test_create_invalidates_listings_and_the_new_key_only(): void
     {
         ObservedArticle::create(['author_id' => 1, 'title' => 'New']);
 
-        $this->assertSame(['table:articles'], $this->recorder->take()[1]);
+        // row:articles:4 — a page may have looked up article 4 before it existed
+        $this->assertEqualsCanonicalizing(['table:articles', 'row:articles:4'], $this->recorder->take()[1]);
     }
 
     public function test_save_and_delete_invalidate_the_row_and_listings(): void
@@ -205,7 +207,7 @@ class QueryObserverTest extends TestCase
             $this->assertSame([], $this->recorder->invalidated, 'nothing before the commit');
         });
 
-        $this->assertEqualsCanonicalizing(['table:articles', 'table:authors', 'row:authors:2'], $this->recorder->take()[1]);
+        $this->assertEqualsCanonicalizing(['table:articles', 'row:articles:4', 'table:authors', 'row:authors:2'], $this->recorder->take()[1]);
     }
 
     public function test_rollback_drops_the_invalidation(): void

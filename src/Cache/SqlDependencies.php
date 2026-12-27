@@ -100,10 +100,22 @@ final class SqlDependencies
             case 'write':
                 $tags = [];
                 $rowKeys = $keys($shape['rowParams']);
+                $insertedInto = null;
                 foreach ($shape['tables'] as $table) {
                     $tags[] = Dependencies::table($table);
                     if ($shape['insertOnly'] && $table === $shape['rowTable']) {
-                        continue; // a new row changes listings, not pages of other rows
+                        // A new row changes listings and the pages that looked its key up
+                        // before it existed — not the pages of other rows.
+                        if ($shape['rowParams'] === []) {
+                            $insertedInto = $table; // key known after the insert
+                        } elseif ($rowKeys !== null) {
+                            foreach ($rowKeys as $key) {
+                                $tags[] = Dependencies::row($table, $key);
+                            }
+                        } else {
+                            $tags[] = Dependencies::rows($table);
+                        }
+                        continue;
                     }
                     if ($rowKeys !== null && $table === $shape['rowTable']) {
                         foreach ($rowKeys as $key) {
@@ -113,7 +125,7 @@ final class SqlDependencies
                     }
                     $tags[] = Dependencies::rows($table);
                 }
-                return new Dependencies(invalidates: array_values(array_unique($tags)), writes: true);
+                return new Dependencies(invalidates: array_values(array_unique($tags)), writes: true, insertedInto: $insertedInto);
 
             case 'neutral':
                 return new Dependencies();
@@ -204,7 +216,8 @@ final class SqlDependencies
             }
             // INSERT … SELECT reads other tables, but only the target is written.
             $upsert = $kind === 'replace' || self::hasTopLevel($tokens, ['conflict', 'duplicate']);
-            return ['kind' => 'write', 'tables' => [$target], 'rowTable' => $target, 'rowParams' => null, 'insertOnly' => !$upsert];
+            return ['kind' => 'write', 'tables' => [$target], 'rowTable' => $target,
+                'rowParams' => $upsert || $named ? null : self::insertedKey($tokens), 'insertOnly' => !$upsert];
         }
 
         if ($kind === 'update' || $kind === 'delete') {
@@ -463,6 +476,88 @@ final class SqlDependencies
         }
 
         return $params;
+    }
+
+    /**
+     * For a one-row INSERT … (cols) VALUES (…): [] when the key column is not
+     * given (the database picks it), [ordinal] when "id" is bound to a ?, and
+     * null for anything else (several rows, INSERT … SELECT, DEFAULT VALUES).
+     *
+     * @param array<int, array{0: string, 1: string, 2: int}> $tokens
+     * @return array<int, int>|null
+     */
+    private static function insertedKey(array $tokens): ?array
+    {
+        $n = count($tokens);
+        $i = 0;
+        while ($i < $n && !($tokens[$i][0] === 'word' && $tokens[$i][1] === 'into')) {
+            $i++;
+        }
+        // skip the table name
+        [, $i] = self::qualifiedName($tokens, $i + 1);
+
+        $columns = [];
+        if (($tokens[$i][1] ?? '') === '(') {
+            for ($i++; $i < $n && $tokens[$i][1] !== ')'; $i++) {
+                if (in_array($tokens[$i][0], ['word', 'ident'], true)) {
+                    $columns[] = $tokens[$i][1];
+                }
+            }
+            $i++;
+        }
+        if (!(($tokens[$i][0] ?? '') === 'word' && in_array($tokens[$i][1], ['values', 'value'], true)) || ($tokens[$i + 1][1] ?? '') !== '(') {
+            return null;
+        }
+
+        // exactly one tuple, then the end (or RETURNING)
+        $ordinal = 0;
+        foreach ($tokens as $k => $t) {
+            if ($k >= $i) {
+                break;
+            }
+            $ordinal += $t[0] === 'param' ? 1 : 0;
+        }
+        // One tuple: each comma-separated value at depth 1 is a group of tokens.
+        $groups = [];
+        $depth = 0;
+        $closed = false;
+        for ($j = $i + 1; $j < $n; $j++) {
+            [$type, $value] = $tokens[$j];
+            if ($closed) {
+                if ($type === 'word' && $value === 'returning') {
+                    break;
+                }
+                return null; // another tuple, ON CONFLICT, …
+            }
+            if ($type === 'sym' && $value === '(') {
+                $depth++;
+                if ($depth === 1) {
+                    $groups = [[]];
+                    continue;
+                }
+            } elseif ($type === 'sym' && $value === ')') {
+                $depth--;
+                if ($depth === 0) {
+                    $closed = true;
+                    continue;
+                }
+            } elseif ($depth === 1 && $type === 'sym' && $value === ',') {
+                $groups[] = [];
+                continue;
+            }
+            $groups[count($groups) - 1][] = $type === 'param' ? $ordinal++ : null;
+        }
+        if (!$closed) {
+            return null;
+        }
+
+        $position = array_search('id', $columns, true);
+        if ($position === false) {
+            return [];
+        }
+        $group = $groups[$position] ?? null;
+
+        return $group !== null && count($group) === 1 && is_int($group[0]) ? [$group[0]] : null;
     }
 
     /** @param array<int, array{0: string, 1: string, 2: int}> $tokens */
