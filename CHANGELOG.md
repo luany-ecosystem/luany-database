@@ -6,6 +6,27 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+What a statement reads and writes, for luany/framework's automatic page cache.
+
+### Added
+- **`Connection::observe(QueryObserver)`**: sees every statement the connection runs.
+  - `querying()` runs before the statement, `queried()` after it succeeds.
+  - This covers the ORM, the query builder and raw `query()` / `statement()` calls alike; only work done directly on the PDO bypasses it.
+  - Without an observer, `execute()` is unchanged.
+- **`Connection::afterCommit(callable)`**:
+  - outside a transaction, the callback runs at once;
+  - inside one, it runs after the outermost commit;
+  - a rollback of the outermost transaction, or `rollBackAll()`, drops it.
+- **`Cache\SqlDependencies::analyse($sql, $bindings)`**: the tables and rows a statement reads or changes, as tags.
+  - Tags: `table:posts`, `row:posts:42`, `rows:posts`, and `*` for everything.
+  - It works on any SQL, not only the builder's: string literals and comments are skipped; subqueries, joins, CTEs, `UNION`, upserts and `UPDATE … JOIN` are followed.
+  - Reads and writes by key (`id = ?`, `id IN (…)`, soft-delete conditions allowed) give row tags; anything else gives table tags.
+  - Statements it cannot analyse (DDL, `CALL`, `MERGE`, writing CTEs) invalidate everything.
+  - The shape of each statement is remembered, so a repeated statement costs about 1 µs.
+  - A one-row `INSERT` also invalidates the new row's key (`Dependencies::invalidatesAfter($lastInsertId)`): a page may have looked that key up before the row existed.
+
 ## [1.11.0] — 2026-12-27
 
 For long-running processes (luany/framework worker mode, queues).
