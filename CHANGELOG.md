@@ -6,6 +6,11 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`where()` and `orWhere()` with two arguments mean `=`**: `->where('id', 5)` is `->where('id', '=', 5)`, and `->where('deleted_at', null)` compiles to `IS NULL`. A second argument that looks like an operator is still a value (`->where('symbol', '=')` matches the text `=`). The three-argument form is unchanged; with three arguments a non-string operator is rejected.
+
 ## [1.9.0] — 2026-11-22
 
 ### Added
