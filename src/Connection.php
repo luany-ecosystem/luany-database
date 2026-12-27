@@ -32,6 +32,11 @@ class Connection
 
     private int $reconnects = 0;
 
+    private ?QueryObserver $observer = null;
+
+    /** @var array<int, callable(): void> run when the outermost transaction commits */
+    private array $afterCommit = [];
+
     private function __construct(\PDO $pdo)
     {
         $this->pdo = $pdo;
@@ -136,6 +141,7 @@ class Connection
         }
         $this->pdo = ($this->reconnector)();
         $this->transactionLevel = 0;
+        $this->afterCommit = []; // the transaction they waited for is gone
         $this->reconnects++;
     }
 
@@ -187,6 +193,7 @@ class Connection
             $this->pdo->rollBack();
         }
         $this->transactionLevel = 0;
+        $this->afterCommit = [];
 
         return $levels;
     }
@@ -220,6 +227,51 @@ class Connection
      */
     /** @param array<int|string, mixed> $bindings */
     public function execute(string $sql, array $bindings = []): \PDOStatement
+    {
+        if ($this->observer === null) {
+            return $this->executeUnobserved($sql, $bindings);
+        }
+
+        $this->observer->querying($sql, $bindings, $this);
+        $stmt = $this->executeUnobserved($sql, $bindings);
+        $this->observer->queried($sql, $bindings, $this);
+
+        return $stmt;
+    }
+
+    /**
+     * Watch every statement: QueryObserver::querying() before it runs,
+     * queried() after it succeeds. One observer per connection; null removes it.
+     */
+    public function observe(?QueryObserver $observer): void
+    {
+        $this->observer = $observer;
+    }
+
+    public function observer(): ?QueryObserver
+    {
+        return $this->observer;
+    }
+
+    /**
+     * Run $callback once the data is committed: right away outside a
+     * transaction, after the outermost commit inside one. A rollback of the
+     * outermost transaction drops it (nothing was changed).
+     */
+    public function afterCommit(callable $callback): void
+    {
+        if ($this->transactionLevel === 0 && !$this->pdo->inTransaction()) {
+            $callback();
+            return;
+        }
+
+        $this->afterCommit[] = $callback;
+    }
+
+    /**
+     * @param array<int|string, mixed> $bindings
+     */
+    private function executeUnobserved(string $sql, array $bindings): \PDOStatement
     {
         try {
             return $this->run($sql, $bindings);
@@ -312,7 +364,9 @@ class Connection
     {
         if ($this->transactionLevel <= 1) {
             $this->transactionLevel = 0;
-            return $this->pdo->inTransaction() ? $this->pdo->commit() : true;
+            $ok = $this->pdo->inTransaction() ? $this->pdo->commit() : true;
+            $this->runAfterCommit();
+            return $ok;
         }
 
         $this->pdo->exec('RELEASE SAVEPOINT ' . $this->savepoint($this->transactionLevel));
@@ -327,6 +381,7 @@ class Connection
     {
         if ($this->transactionLevel <= 1) {
             $this->transactionLevel = 0;
+            $this->afterCommit = [];
             return $this->pdo->inTransaction() ? $this->pdo->rollBack() : true;
         }
 
@@ -364,8 +419,18 @@ class Connection
             } catch (\Throwable) {
                 // Keep the original exception; the transaction is already gone.
                 $this->transactionLevel = max(0, $this->transactionLevel - 1);
+                if ($this->transactionLevel === 0) {
+                    $this->afterCommit = [];
+                }
             }
             throw $e;
+        }
+    }
+
+    private function runAfterCommit(): void
+    {
+        while (($callback = array_shift($this->afterCommit)) !== null) {
+            $callback();
         }
     }
 
