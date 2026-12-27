@@ -6,7 +6,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.12.0] — 2026-12-27
 
 What a statement reads and writes, for luany/framework's automatic page cache.
 
