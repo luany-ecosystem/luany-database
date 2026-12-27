@@ -233,14 +233,15 @@ class QueryBuilder
     }
 
     /**
-     * Add a WHERE clause (AND).
+     * Add a WHERE clause (AND): where('price', '>', 10), or where('id', 5) for "=".
      *
      * Comparing against null with "=" / "!=" / "<>" compiles to IS [NOT] NULL.
      *
      * @throws \InvalidArgumentException On an invalid column or operator.
      */
-    public function where(string $column, string $operator, mixed $value): static
+    public function where(string $column, mixed $operator, mixed $value = null): static
     {
+        [$operator, $value] = $this->shorthand($operator, $value, func_num_args());
         return $this->addWhere('AND', $column, $operator, $value);
     }
 
@@ -249,9 +250,26 @@ class QueryBuilder
      *
      * @throws \InvalidArgumentException On an invalid column or operator.
      */
-    public function orWhere(string $column, string $operator, mixed $value): static
+    public function orWhere(string $column, mixed $operator, mixed $value = null): static
     {
+        [$operator, $value] = $this->shorthand($operator, $value, func_num_args());
         return $this->addWhere('OR', $column, $operator, $value);
+    }
+
+    /**
+     * where('id', 5) means where('id', '=', 5); where('deleted_at', null) means IS NULL.
+     *
+     * @return array{0: string, 1: mixed}
+     */
+    private function shorthand(mixed $operator, mixed $value, int $args): array
+    {
+        if ($args === 2) {
+            return ['=', $operator];
+        }
+        if (!is_string($operator)) {
+            throw new \InvalidArgumentException('The where() operator must be a string; pass two arguments for "=".');
+        }
+        return [$operator, $value];
     }
 
     /**
