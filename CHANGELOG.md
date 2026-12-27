@@ -6,7 +6,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.11.0] — 2026-12-27
 
 For long-running processes (luany/framework worker mode, queues).
 
