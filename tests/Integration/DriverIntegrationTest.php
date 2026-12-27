@@ -382,4 +382,49 @@ class DriverIntegrationTest extends TestCase
 
         $this->assertFalse($schema->hasTable('lu_sb_posts'));
     }
+
+    public function test_reconnects_after_the_server_drops_the_connection(): void
+    {
+        // A second session kills ours, as wait_timeout or a database restart would.
+        $id = $this->conn->execute($this->driver === 'pgsql' ? 'SELECT pg_backend_pid() AS id' : 'SELECT CONNECTION_ID() AS id')->fetch()['id'];
+        $killer = $this->otherConnection();
+        $killer->getPdo()->exec($this->driver === 'pgsql' ? 'SELECT pg_terminate_backend(' . (int) $id . ')' : 'KILL ' . (int) $id);
+        usleep(200_000);
+
+        $row = $this->conn->execute('SELECT 41 + 1 AS answer')->fetch();
+
+        $this->assertSame(42, (int) $row['answer']);
+        $this->assertSame(1, $this->conn->reconnects());
+    }
+
+    public function test_a_lost_connection_inside_a_transaction_is_not_retried(): void
+    {
+        $id = $this->conn->execute($this->driver === 'pgsql' ? 'SELECT pg_backend_pid() AS id' : 'SELECT CONNECTION_ID() AS id')->fetch()['id'];
+        $this->conn->beginTransaction();
+        $this->otherConnection()->getPdo()->exec($this->driver === 'pgsql' ? 'SELECT pg_terminate_backend(' . (int) $id . ')' : 'KILL ' . (int) $id);
+        usleep(200_000);
+
+        try {
+            $this->conn->execute('SELECT 1');
+            $this->fail('a statement inside the lost transaction must fail');
+        } catch (\PDOException $e) {
+            $this->assertTrue(Connection::causedByLostConnection($e), $e->getMessage());
+        }
+        $this->assertSame(0, $this->conn->reconnects());
+
+        $this->conn->reconnect();
+        $this->assertSame(0, $this->conn->transactionLevel());
+    }
+
+    private function otherConnection(): Connection
+    {
+        return Connection::make([
+            'driver'   => $this->driver,
+            'host'     => getenv('LUANY_DB_HOST') ?: '127.0.0.1',
+            'port'     => getenv('LUANY_DB_PORT') ?: ($this->driver === 'pgsql' ? '5432' : '3306'),
+            'database' => getenv('LUANY_DB_NAME') ?: 'luany',
+            'username' => getenv('LUANY_DB_USER') ?: 'luany',
+            'password' => getenv('LUANY_DB_PASS') ?: 'secret',
+        ]);
+    }
 }

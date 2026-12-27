@@ -6,6 +6,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+For long-running processes (luany/framework worker mode, queues).
+
+### Added
+- **Reconnect after a lost connection.** When the server has closed the connection (MySQL `wait_timeout`, a database restart, PostgreSQL terminating the backend), `Connection::execute()` reopens it once and repeats the statement. Never inside a transaction: the work done before the loss is gone, so the error surfaces. Connections made with `Connection::make()` reconnect with the same settings (SQLite foreign keys included); `fromPdo($pdo, $reconnector)` takes an optional factory.
+- `Connection::reconnect()`, `reconnects()` (count), `causedByLostConnection($e)`.
+- `Connection::rollBackAll()`: rolls back every open level, savepoints included, and returns how many there were. The framework calls it at the end of each request in worker mode.
+
 ## [1.10.0] — 2026-12-27
 
 ### Added

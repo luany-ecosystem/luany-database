@@ -27,6 +27,11 @@ class Connection
 
     private ?Grammar $grammar = null;
 
+    /** @var (\Closure(): \PDO)|null Builds a new PDO after a lost connection */
+    private ?\Closure $reconnector = null;
+
+    private int $reconnects = 0;
+
     private function __construct(\PDO $pdo)
     {
         $this->pdo = $pdo;
@@ -69,6 +74,16 @@ class Connection
             ),
         };
 
+        $connect = static fn (): \PDO => self::open($dsn, $user, $pass, $driver === 'sqlite' && ($config['foreign_keys'] ?? true));
+
+        $connection = new static($connect());
+        $connection->reconnector = $connect;
+
+        return $connection;
+    }
+
+    private static function open(string $dsn, ?string $user, ?string $pass, bool $sqliteForeignKeys): \PDO
+    {
         try {
             $pdo = new \PDO($dsn, $user, $pass, [
                 \PDO::ATTR_ERRMODE            => \PDO::ERRMODE_EXCEPTION,
@@ -86,21 +101,94 @@ class Connection
 
         // SQLite ships with foreign key enforcement off per connection; turn it
         // on so REFERENCES / ON DELETE behave as on MySQL and PostgreSQL.
-        if ($driver === 'sqlite' && ($config['foreign_keys'] ?? true)) {
+        if ($sqliteForeignKeys) {
             $pdo->exec('PRAGMA foreign_keys = ON');
         }
 
-        return new static($pdo);
+        return $pdo;
     }
 
     /**
      * Create a Connection from an existing PDO instance.
      * Useful for testing with an in-memory SQLite PDO. The PDO's settings
      * (including SQLite's PRAGMA foreign_keys) are left untouched.
+     *
+     * @param (callable(): \PDO)|null $reconnector builds a new PDO when the connection is lost (see execute())
      */
-    public static function fromPdo(\PDO $pdo): static
+    public static function fromPdo(\PDO $pdo, ?callable $reconnector = null): static
     {
-        return new static($pdo);
+        $connection = new static($pdo);
+        $connection->reconnector = $reconnector === null ? null : \Closure::fromCallable($reconnector);
+
+        return $connection;
+    }
+
+    /**
+     * Replace the PDO with a fresh one (connections made with make(), or
+     * fromPdo() with a reconnector). Any open transaction is lost.
+     *
+     * @throws \RuntimeException without a reconnector
+     */
+    public function reconnect(): void
+    {
+        if ($this->reconnector === null) {
+            throw new \RuntimeException('This connection cannot reconnect: it was created from a PDO without a reconnector.');
+        }
+        $this->pdo = ($this->reconnector)();
+        $this->transactionLevel = 0;
+        $this->reconnects++;
+    }
+
+    /** How many times the connection was reopened after being lost. */
+    public function reconnects(): int
+    {
+        return $this->reconnects;
+    }
+
+    /**
+     * Whether $e means the server closed the connection: MySQL's wait_timeout
+     * ("server has gone away", "Lost connection"), a restarted database,
+     * PostgreSQL terminating the backend.
+     */
+    public static function causedByLostConnection(\Throwable $e): bool
+    {
+        $message = strtolower($e->getMessage());
+        foreach ([
+            'server has gone away',
+            'lost connection',
+            'no connection to the server',
+            'error while sending',
+            'decryption failed or bad record mac',
+            'ssl connection has been closed unexpectedly',
+            'server closed the connection unexpectedly',
+            'terminating connection',
+            'connection reset by peer',
+            'broken pipe',
+            'is dead or not enabled',
+            'error writing data to the connection',
+            'connection timed out',
+        ] as $needle) {
+            if (str_contains($message, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Roll back every open level (savepoints included) and return how many
+     * there were. The framework calls it at the end of a request in worker mode.
+     */
+    public function rollBackAll(): int
+    {
+        $levels = max($this->transactionLevel, $this->pdo->inTransaction() ? 1 : 0);
+        if ($this->pdo->inTransaction()) {
+            $this->pdo->rollBack();
+        }
+        $this->transactionLevel = 0;
+
+        return $levels;
     }
 
     /**
@@ -132,6 +220,27 @@ class Connection
      */
     /** @param array<int|string, mixed> $bindings */
     public function execute(string $sql, array $bindings = []): \PDOStatement
+    {
+        try {
+            return $this->run($sql, $bindings);
+        } catch (\PDOException $e) {
+            // A long-lived process (worker mode, a queue) finds the connection
+            // closed by the server after a quiet period: reopen it once and
+            // repeat the statement. Never inside a transaction: the work done
+            // before the loss is gone, so repeating it would be wrong.
+            if ($this->reconnector === null || $this->transactionLevel > 0 || !self::causedByLostConnection($e)) {
+                throw $e;
+            }
+            $this->reconnect();
+
+            return $this->run($sql, $bindings);
+        }
+    }
+
+    /**
+     * @param array<int|string, mixed> $bindings
+     */
+    private function run(string $sql, array $bindings): \PDOStatement
     {
         $stmt = $this->pdo->prepare($sql);
 
