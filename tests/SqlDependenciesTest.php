@@ -23,6 +23,7 @@ class SqlDependenciesTest extends TestCase
             'key IN (eager loading)' => ['SELECT * FROM "users" WHERE "id" IN (?, ?, ?)', [1, 2, 3], ['row:users:1', 'row:users:2', 'row:users:3', 'rows:users']],
             'soft deletes'           => ['SELECT * FROM "posts" WHERE "id" = ? AND "posts"."deleted_at" IS NULL LIMIT 1', [5], ['row:posts:5', 'rows:posts']],
             'listing'                => ['SELECT * FROM "posts" WHERE "published" = ? ORDER BY "id" DESC LIMIT 10', [1], ['table:posts']],
+            'streamed cursor, pgsql' => ['DECLARE luany_stream NO SCROLL CURSOR FOR SELECT * FROM "posts" WHERE "id" = ?', [4], ['row:posts:4', 'rows:posts']],
             'no where'               => ['SELECT * FROM "posts"', [], ['table:posts']],
             'key OR other'           => ['SELECT * FROM "posts" WHERE "id" = ? OR "slug" = ?', [1, 'a'], ['table:posts']],
             'key and other filter'   => ['SELECT * FROM "posts" WHERE "id" = ? AND "user_id" = ?', [1, 2], ['table:posts']],

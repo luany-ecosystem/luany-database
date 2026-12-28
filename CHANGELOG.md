@@ -18,7 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - SQLite: adding a `useCurrent()` column to a table with rows failed. The existing rows get the current time, as on MySQL and PostgreSQL.
 
 ### Changed
-- **A relation of a model read without its key column throws a `LogicException`** that names the column. `Post::query()->select('id', 'title')->first()->author` returned `null`, as if there were no author. Add the column to `select()`.
+- **A relation of a model read without its key column throws a `LogicException`** that names the column. `Post::query()->select('id', 'title')->first()->author` returned `null`, as if there were no author. `isset($post->author)` and `$post->author ?? null` throw too. Add the column to `select()`.
 
 ## [1.13.0] — 2026-12-28
 
