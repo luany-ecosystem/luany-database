@@ -29,12 +29,15 @@ class QueryBuilder
     private ?string $table   = null;
     /** Unquoted table name as given to table() (without alias). */
     private ?string $tableName = null;
+    private ?string $alias = null;
     /** @var array<int, string> Compiled SELECT fragments (already quoted) */
     private array $columns   = ['*'];
     /** @var array<int, array{0: string, 1: string}> [boolean, compiled clause] */
     private array $wheres   = [];
     /** @var array<int|string, mixed> */
     private array $bindings = [];
+    /** @var array<string, \Closure(QueryBuilder): mixed> Conditions kept apart from wheres (see scope()) */
+    private array $scopes = [];
     /** @var array<int, mixed> Bindings for selectRaw() expressions (precede WHERE bindings) */
     private array $selectBindings = [];
     private ?string $orderBy = null;
@@ -69,6 +72,7 @@ class QueryBuilder
         $builder = new static($this->connection);
         $builder->table = $this->grammar->wrapTable($table);
         $builder->tableName = preg_replace('/\s+as\s+.+$/i', '', trim($table));
+        $builder->alias = preg_match('/\s+as\s+(\S+)$/i', trim($table), $m) === 1 ? $m[1] : null;
         return $builder;
     }
 
@@ -81,7 +85,39 @@ class QueryBuilder
     {
         $this->requireTable();
         $this->table = $this->grammar->wrapTable("{$this->tableName} AS {$alias}");
+        $this->alias = $alias;
         return $this;
+    }
+
+    /**
+     * A condition that always applies: WHERE scope AND (everything else), so
+     * an orWhere() can never escape it. The framework adds its own conditions
+     * this way (soft deletes, relation keys, find(), chunkById()).
+     *
+     *   ->scope('tenant', fn (QueryBuilder $q) => $q->where($q->qualify('tenant_id'), '=', $id))
+     *
+     * The closure runs when the SQL is built. A scope with the same name is replaced.
+     *
+     * @param \Closure(QueryBuilder): mixed $conditions
+     */
+    public function scope(string $name, \Closure $conditions): static
+    {
+        $this->scopes[$name] = $conditions;
+        return $this;
+    }
+
+    public function withoutScope(string $name): static
+    {
+        unset($this->scopes[$name]);
+        return $this;
+    }
+
+    /** "table.column", with the table's alias when it has one. */
+    public function qualify(string $column): string
+    {
+        $table = $this->alias ?? $this->tableName;
+
+        return $table === null || str_contains($table, '.') ? $column : "{$table}.{$column}";
     }
 
     /**
@@ -138,6 +174,7 @@ class QueryBuilder
         $this->columns = $columns
             ? array_map(fn (string $c) => $this->grammar->wrap($c), $columns)
             : ['*'];
+        $this->selectBindings = []; // of a selectRaw() this replaces
         return $this;
     }
 
@@ -181,7 +218,7 @@ class QueryBuilder
 
         $this->joins[] = sprintf(
             '%s JOIN %s ON %s %s %s',
-            $type,
+            $type === 'CROSS' ? 'INNER' : $type, // the same with ON, and PostgreSQL refuses CROSS JOIN … ON
             $this->grammar->wrapTable($table),
             $this->grammar->wrap($first),
             $this->grammar->operator($operator),
@@ -436,7 +473,7 @@ class QueryBuilder
     /**
      * Insert a row. Returns true on success.
      */
-    /** @param array<string, mixed> $data */
+    /** @param array<string, mixed>|list<array<string, mixed>> $data one row, or a list of rows with the same columns */
     public function insert(array $data): bool
     {
         $this->requireTable();
@@ -523,8 +560,13 @@ class QueryBuilder
         $this->requireTable();
         $this->assertPositive($size);
 
-        for ($page = 1; ; $page++) {
-            $rows = $this->query($this->compileSelect($size, ($page - 1) * $size), $this->selectQueryBindings())->fetchAll();
+        $offset = $this->offsetVal ?? 0;
+        $left   = $this->limitVal ?? PHP_INT_MAX;
+        for ($page = 1; $left > 0; $page++) {
+            $take = min($size, $left);
+            $rows = $this->query($this->compileSelect($take, $offset), $this->selectQueryBindings())->fetchAll();
+            $offset += $take;
+            $left   -= $take;
 
             if ($rows === []) {
                 return true;
@@ -532,10 +574,12 @@ class QueryBuilder
             if ($callback($rows, $page) === false) {
                 return false;
             }
-            if (count($rows) < $size) {
+            if (count($rows) < $take) {
                 return true;
             }
         }
+
+        return true;
     }
 
     /**
@@ -550,15 +594,18 @@ class QueryBuilder
         $this->assertPositive($size);
 
         $last = null;
-        for ($page = 1; ; $page++) {
+        $left = $this->limitVal ?? PHP_INT_MAX;
+        for ($page = 1; $left > 0; $page++) {
+            $take  = min($size, $left);
+            $left -= $take;
             $query = clone $this;
             $query->orderBy = null;
             if ($last !== null) {
-                $query->where($column, '>', $last);
+                $query->scope('luany.chunk', static fn (QueryBuilder $q) => $q->where($column, '>', $last));
             }
             $query->orderBy($column);
 
-            $rows = $query->query($query->compileSelect($size, 0), $query->selectQueryBindings())->fetchAll();
+            $rows = $query->query($query->compileSelect($take, $page === 1 ? ($this->offsetVal ?? 0) : 0), $query->selectQueryBindings())->fetchAll();
 
             if ($rows === []) {
                 return true;
@@ -570,10 +617,12 @@ class QueryBuilder
             $key  = str_contains($column, '.') ? substr($column, strrpos($column, '.') + 1) : $column;
             $last = $rows[count($rows) - 1][$key] ?? null;
 
-            if ($last === null || count($rows) < $size) {
+            if ($last === null || count($rows) < $take) {
                 return true;
             }
         }
+
+        return true;
     }
 
     /**
@@ -649,7 +698,7 @@ class QueryBuilder
         if ($data === []) {
             return 0;
         }
-        $this->assertNoJoins('update');
+        $this->assertPlainTable('update');
         $sets     = implode(', ', array_map(
             fn (int|string $col) => $this->grammar->wrap((string) $col) . ' = ?',
             array_keys($data)
@@ -657,7 +706,7 @@ class QueryBuilder
         $values   = array_values($data);
         $sql      = "UPDATE {$this->table} SET {$sets}";
         $sql     .= $this->compileWheres();
-        $bindings = array_merge($values, $this->bindings);
+        $bindings = array_merge($values, $this->whereBindings());
         $stmt     = $this->connection->execute($sql, $bindings);
         return $stmt->rowCount();
     }
@@ -668,10 +717,10 @@ class QueryBuilder
     public function delete(): int
     {
         $this->requireTable();
-        $this->assertNoJoins('delete');
+        $this->assertPlainTable('delete');
         $sql  = "DELETE FROM {$this->table}";
         $sql .= $this->compileWheres();
-        $stmt = $this->connection->execute($sql, $this->bindings);
+        $stmt = $this->connection->execute($sql, $this->whereBindings());
         return $stmt->rowCount();
     }
 
@@ -752,8 +801,8 @@ class QueryBuilder
             throw new \InvalidArgumentException('perPage must be at least 1.');
         }
 
-        // Clamp page to a minimum of 1
-        $page = max(1, $page);
+        // At least 1, and never so high (?page=99999999999999999999) that the offset overflows.
+        $page = min(max(1, $page), intdiv(PHP_INT_MAX, $perPage));
 
         // ── 1. Count total matching rows ───────────────────────────────────
         $total = $this->countRows();
@@ -854,6 +903,13 @@ class QueryBuilder
 
         if ($limit !== null) {
             $sql .= " LIMIT {$limit}";
+        } elseif ($offset !== null) {
+            // MySQL and SQLite have no OFFSET without LIMIT.
+            $sql .= match ($this->grammar->getDriver()) {
+                'mysql'  => ' LIMIT 18446744073709551615',
+                'sqlite' => ' LIMIT -1',
+                default  => '',
+            };
         }
         if ($offset !== null) {
             $sql .= " OFFSET {$offset}";
@@ -891,13 +947,13 @@ class QueryBuilder
      */
     private function countRows(): int
     {
-        if ($this->groups !== [] || $this->distinct) {
+        if ($this->groups !== [] || $this->havings !== [] || $this->distinct) {
             $inner = $this->compileSelect(null, null, false);
             $sql   = "SELECT COUNT(*) FROM ({$inner}) AS luany_count";
             $value = $this->query($sql, $this->allBindings())->fetchColumn();
         } else {
             $sql   = 'SELECT COUNT(*)' . $this->compileFrom() . $this->compileWheres();
-            $value = $this->query($sql, $this->bindings)->fetchColumn();
+            $value = $this->query($sql, $this->whereBindings())->fetchColumn();
         }
 
         return (int) ($value[0] ?? 0);
@@ -916,7 +972,7 @@ class QueryBuilder
         $sql = "SELECT {$function}(" . $this->grammar->wrap($column) . ') AS aggregate'
             . $this->compileFrom() . $this->compileWheres();
 
-        $value = $this->query($sql, $this->bindings)->fetchColumn();
+        $value = $this->query($sql, $this->whereBindings())->fetchColumn();
 
         return $value[0] ?? null;
     }
@@ -935,11 +991,20 @@ class QueryBuilder
     /** @return array<int|string, mixed> */
     private function allBindings(): array
     {
-        return array_merge($this->selectBindings, $this->bindings, $this->havingBindings);
+        return array_merge($this->selectBindings, $this->whereBindings(), $this->havingBindings);
     }
 
-    private function assertNoJoins(string $operation): void
+    /**
+     * update() and delete() compile WHERE only: refuse what they would
+     * silently ignore (limit(1)->delete() emptied the table).
+     */
+    private function assertPlainTable(string $operation): void
     {
+        if ($this->limitVal !== null || $this->offsetVal !== null || $this->groups !== [] || $this->havings !== []) {
+            throw new \LogicException(
+                "{$operation}() does not support limit(), offset(), groupBy() or having(): select the ids first and use whereIn('id', \$ids)->{$operation}()."
+            );
+        }
         if ($this->joins !== []) {
             throw new \LogicException("{$operation}() with joins is not supported; filter with whereIn() on the target table instead.");
         }
@@ -947,11 +1012,52 @@ class QueryBuilder
 
     private function compileWheres(): string
     {
-        if (empty($this->wheres)) {
-            return '';
+        $clauses = array_column($this->compiledScopes(), 0);
+
+        if ($this->wheres !== []) {
+            $own       = $this->compileConditions();
+            $clauses[] = $clauses !== [] && $this->hasOr() ? "({$own})" : $own;
         }
 
-        return ' WHERE ' . $this->compileConditions();
+        return $clauses === [] ? '' : ' WHERE ' . implode(' AND ', $clauses);
+    }
+
+    /**
+     * @return list<array{0: string, 1: array<int|string, mixed>}> [conditions, bindings] of each scope
+     */
+    private function compiledScopes(): array
+    {
+        $compiled = [];
+        foreach ($this->scopes as $scope) {
+            $query            = new static($this->connection);
+            $query->tableName = $this->tableName;
+            $query->alias     = $this->alias;
+            $scope($query);
+
+            if ($query->wheres !== []) {
+                $conditions = $query->compileConditions();
+                $compiled[] = [$query->hasOr() ? "({$conditions})" : $conditions, $query->bindings];
+            }
+        }
+
+        return $compiled;
+    }
+
+    /** @return array<int|string, mixed> the values of compileWheres(), in the same order */
+    private function whereBindings(): array
+    {
+        return $this->scopes === [] ? $this->bindings : array_merge(...array_column($this->compiledScopes(), 1), ...[$this->bindings]);
+    }
+
+    private function hasOr(): bool
+    {
+        foreach ($this->wheres as $i => [$boolean]) {
+            if ($i > 0 && $boolean === 'OR') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function compileConditions(): string

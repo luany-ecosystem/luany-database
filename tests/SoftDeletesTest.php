@@ -241,4 +241,17 @@ class SoftDeletesTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         ArticleModel::onlyTrashed('1=1');
     }
+
+    public function test_deleting_again_keeps_the_original_date(): void
+    {
+        $this->pdo->exec("DELETE FROM articles");
+        $this->pdo->exec("INSERT INTO articles (id, title, deleted_at) VALUES (901, 'old', '2020-01-01 00:00:00'), (902, 'new', NULL)");
+
+        $this->assertSame(1, ArticleModel::query()->withTrashed()->delete());
+        $dates = $this->pdo->query('SELECT id, deleted_at FROM articles ORDER BY id')->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $this->assertSame('2020-01-01 00:00:00', $dates[901]);
+        $this->assertStringStartsWith(date('Y-'), (string) $dates[902]);
+        $this->assertSame(0, ArticleModel::query()->onlyTrashed()->delete());
+        $this->assertSame(2, ArticleModel::query()->onlyTrashed()->forceDelete());
+    }
 }

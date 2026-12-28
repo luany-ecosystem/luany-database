@@ -48,7 +48,7 @@ use Luany\Database\Relations\Relation;
  *   User::with('posts', 'profile')->all();
  *   User::with('profile')->find(1);
  */
-abstract class Model
+abstract class Model implements \JsonSerializable
 {
     use HasCasts;
     use HasEvents;
@@ -393,8 +393,8 @@ abstract class Model
      */
     public static function firstWhere(string $conditions, array $bindings = []): ?static
     {
-        $results = static::where($conditions, $bindings);
-        return $results[0] ?? null;
+        $row = static::newQuery()->whereRaw($conditions, $bindings)->first();
+        return $row === null ? null : static::hydrateFromRow($row);
     }
 
     /**
@@ -537,6 +537,8 @@ abstract class Model
             return false;
         }
 
+        $this->requireKey($this->getKey(), 'delete');
+
         static::newQuery()
             ->where($this->primaryKey, '=', $this->getAttribute($this->primaryKey))
             ->delete();
@@ -574,6 +576,16 @@ abstract class Model
     public function toJson(int $flags = JSON_UNESCAPED_UNICODE): string
     {
         return json_encode($this->toArray(), $flags);
+    }
+
+    /**
+     * What json_encode() and Response::json() write: the same as toArray().
+     *
+     * @return array<string, mixed>
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->toArray();
     }
 
     /**
@@ -735,6 +747,7 @@ abstract class Model
             $localKey,
             $secondLocalKey ?? $throughInstance->primaryKey,
             $this->getAttribute($localKey),
+            method_exists($throughInstance, 'getDeletedAtColumn') ? $throughInstance->getDeletedAtColumn() : null,
         );
     }
 
@@ -910,6 +923,10 @@ abstract class Model
 
     public function __isset(string $key): bool
     {
+        if (static::accessorFor($key) !== null) {
+            return $this->getAttribute($key) !== null;
+        }
+
         if (array_key_exists($key, $this->attributes)) {
             return $this->attributes[$key] !== null;
         }
@@ -1033,7 +1050,7 @@ abstract class Model
     {
         $dirty = [];
         foreach ($this->attributes as $key => $value) {
-            if (!array_key_exists($key, $this->original) || !$this->sameValue($this->original[$key], $value)) {
+            if (!array_key_exists($key, $this->original) || !$this->sameValue((string) $key, $this->original[$key], $value)) {
                 $dirty[$key] = $value;
             }
         }
@@ -1063,15 +1080,36 @@ abstract class Model
     }
 
     /**
-     * Drivers return numbers as strings or ints; "5" and 5 are the same value.
+     * Drivers return numbers as strings or ints: "5", 5 and "5.00" are the same
+     * number. Two texts are only the same when equal ("01234" is not "1234"),
+     * unless the column has a numeric cast.
      */
-    private function sameValue(mixed $a, mixed $b): bool
+    private function sameValue(string $key, mixed $a, mixed $b): bool
     {
-        if (is_numeric($a) && is_numeric($b)) {
-            return (string) $a === (string) $b || (float) $a === (float) $b;
+        if ($a === $b) {
+            return true;
+        }
+        if (!is_numeric($a) || !is_numeric($b)) {
+            return false;
+        }
+        $numericCast = in_array(
+            strtok(strtolower($this->casts[$key] ?? ''), ':'),
+            ['int', 'integer', 'float', 'double', 'real', 'decimal'],
+            true
+        );
+
+        return (!is_string($a) || !is_string($b) || $numericCast) && self::plainNumber($a) === self::plainNumber($b);
+    }
+
+    /** 5, "5" and "5.00" → "5"; a text that is not written as a plain number ("007") stays as it is. */
+    private static function plainNumber(int|float|string $value): string
+    {
+        $text = (string) $value;
+        if (preg_match('/^-?(?:0|[1-9]\d*)\.\d+$/', $text) === 1) {
+            $text = rtrim(rtrim($text, '0'), '.');
         }
 
-        return $a === $b;
+        return $text === '-0' ? '0' : $text;
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
@@ -1108,13 +1146,26 @@ abstract class Model
         }
 
         $key = $this->original[$this->primaryKey] ?? $this->getKey();
+        $this->requireKey($key, 'save');
 
+        // Without the soft delete scope: a trashed model can be edited too.
         static::newQuery()
+            ->withoutScope(ModelQuery::SOFT_DELETES)
             ->where($this->primaryKey, '=', $key)
             ->update($dirty);
 
         $this->syncOriginal();
         return true;
+    }
+
+    /** A model selected without its key matches no row: say so instead of returning true. */
+    private function requireKey(mixed $key, string $operation): void
+    {
+        if ($key === null) {
+            throw new \LogicException(
+                "Cannot {$operation}() this " . static::class . ": it was loaded without its primary key [{$this->primaryKey}]. Add it to select()."
+            );
+        }
     }
 
     /**
@@ -1254,28 +1305,36 @@ abstract class Model
     public static function singularize(string $word): string
     {
         static $irregular = [
-            'people'   => 'person',
-            'children' => 'child',
-            'men'      => 'man',
-            'women'    => 'woman',
-            'statuses' => 'status',
-            'buses'    => 'bus',
-            'news'     => 'news',
-            'series'   => 'series',
+            'people' => 'person', 'children' => 'child', 'men' => 'man', 'women' => 'woman',
+            'news' => 'news', 'series' => 'series', 'species' => 'species',
+            'quizzes' => 'quiz', 'gases' => 'gas', 'aliases' => 'alias', 'canvases' => 'canvas', 'atlases' => 'atlas', 'biases' => 'bias',
+            'leaves' => 'leaf', 'shelves' => 'shelf', 'halves' => 'half', 'wolves' => 'wolf', 'loaves' => 'loaf',
+            'thieves' => 'thief', 'knives' => 'knife', 'lives' => 'life', 'wives' => 'wife',
+            'heroes' => 'hero', 'potatoes' => 'potato', 'tomatoes' => 'tomato', 'echoes' => 'echo', 'vetoes' => 'veto',
+            'uses' => 'use', 'excuses' => 'excuse', 'fuses' => 'fuse', 'muses' => 'muse', 'abuses' => 'abuse',
+            'movies' => 'movie', 'cookies' => 'cookie', 'zombies' => 'zombie', 'ties' => 'tie', 'pies' => 'pie', 'lies' => 'lie',
+            'genies' => 'genie', 'selfies' => 'selfie', 'hoodies' => 'hoodie', 'rookies' => 'rookie', 'brownies' => 'brownie',
+            'smoothies' => 'smoothie', 'calories' => 'calorie', 'prairies' => 'prairie', 'foodies' => 'foodie',
+            'caches' => 'cache', 'niches' => 'niche', 'aches' => 'ache', 'headaches' => 'headache', 'avalanches' => 'avalanche', 'axes' => 'axe',
         ];
 
-        $lower = strtolower($word);
+        // The last word of a compound name: blog_movies → blog_movie.
+        $cut    = strrpos($word, '_');
+        $prefix = $cut === false ? '' : substr($word, 0, $cut + 1);
+        $word   = $cut === false ? $word : substr($word, $cut + 1);
+        $lower  = strtolower($word);
 
         if (isset($irregular[$lower])) {
-            return $irregular[$lower];
+            return $prefix . $irregular[$lower];
         }
 
-        return match (true) {
-            str_ends_with($lower, 'ies') && strlen($lower) > 3              => substr($word, 0, -3) . 'y',
-            (bool) preg_match('/(ss|sh|ch|x|z)es$/', $lower)                 => substr($word, 0, -2),
-            (bool) preg_match('/(ss|us|is)$/', $lower)                        => $word,
-            str_ends_with($lower, 's')                                        => substr($word, 0, -1),
-            default                                                           => $word,
+        return $prefix . match (true) {
+            str_ends_with($lower, 'ies') && strlen($lower) > 3         => substr($word, 0, -3) . 'y',
+            (bool) preg_match('/[aeiou]zes$/', $lower)                 => substr($word, 0, -1), // sizes, prizes
+            (bool) preg_match('/(ss|sh|ch|x|z|[^aeo]us)es$/', $lower)  => substr($word, 0, -2), // boxes, viruses (not houses, causes)
+            (bool) preg_match('/(ss|us|is)$/', $lower)                 => $word,
+            str_ends_with($lower, 's')                                 => substr($word, 0, -1),
+            default                                                    => $word,
         };
     }
 

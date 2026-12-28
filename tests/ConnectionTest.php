@@ -95,4 +95,14 @@ class ConnectionTest extends TestCase
         $conn = Connection::make(['driver' => 'sqlite', 'database' => ':memory:', 'foreign_keys' => false]);
         $this->assertSame(0, (int) $conn->getPdo()->query('PRAGMA foreign_keys')->fetchColumn());
     }
+
+    public function test_a_negative_number_after_a_minus_is_not_a_comment(): void
+    {
+        $connection = \Luany\Database\Connection::make(['driver' => 'sqlite', 'database' => ':memory:']);
+        $connection->getPdo()->exec('CREATE TABLE a (id INTEGER, p REAL); INSERT INTO a VALUES (1, 10), (2, 20)');
+
+        foreach ([['p -? > 15', [-0.5]], ['p -:n > 15', ['n' => -0.5]]] as [$where, $bindings]) {
+            $this->assertSame([['id' => 2]], $connection->execute("SELECT id FROM a WHERE {$where}", $bindings)->fetchAll(\PDO::FETCH_ASSOC));
+        }
+    }
 }

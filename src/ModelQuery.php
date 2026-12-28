@@ -20,13 +20,17 @@ namespace Luany\Database;
  * from Model::newQuery()).
  *
  * Bulk update()/delete() run directly on the table: they skip casts,
- * timestamps and per-model logic.
+ * timestamps, events and per-model logic. On a model with SoftDeletes,
+ * delete() sets deleted_at; forceDelete() removes the rows.
  *
  * @template TModel of Model
  * @mixin QueryBuilder
  */
 class ModelQuery
 {
+    /** Name of the scope the SoftDeletes trait adds. */
+    public const SOFT_DELETES = 'luany.soft_deletes';
+
     /** @var array<int|string, string|\Closure> Eager relations: names, or name => constraint */
     private array $eager = [];
 
@@ -40,6 +44,62 @@ class ModelQuery
         private readonly string $model,
         private QueryBuilder $query,
     ) {}
+
+    /** A copy has its own conditions. */
+    public function __clone()
+    {
+        $this->query = clone $this->query;
+    }
+
+    // ── Soft deletes ────────────────────────────────────────────────────────
+
+    /** Include soft-deleted rows. */
+    public function withTrashed(): static
+    {
+        $this->deletedAtColumn();
+        $this->query->withoutScope(self::SOFT_DELETES);
+        return $this;
+    }
+
+    /** Only soft-deleted rows. */
+    public function onlyTrashed(): static
+    {
+        $column = $this->deletedAtColumn();
+        $this->query->scope(self::SOFT_DELETES, static fn (QueryBuilder $q) => $q->whereNotNull($q->qualify($column)));
+        return $this;
+    }
+
+    /**
+     * Delete the matching rows (soft delete on models that use SoftDeletes).
+     * Returns how many. Rows already in the trash keep the date they were deleted.
+     */
+    public function delete(): int
+    {
+        if (!method_exists($this->model, 'getDeletedAtColumn')) {
+            return $this->query->delete();
+        }
+        $column = $this->deletedAtColumn();
+        $query  = clone $this->query;
+        $query->scope('not deleted yet', static fn (QueryBuilder $q) => $q->whereNull($q->qualify($column)));
+
+        return $query->update([$column => date('Y-m-d H:i:s')]);
+    }
+
+    /** Remove the matching rows from the table, whatever the model. */
+    public function forceDelete(): int
+    {
+        return $this->query->delete();
+    }
+
+    private function deletedAtColumn(): string
+    {
+        $model = new $this->model();
+        if (!method_exists($model, 'getDeletedAtColumn')) {
+            throw new \BadMethodCallException("[{$this->model}] does not use SoftDeletes.");
+        }
+
+        return $model->getDeletedAtColumn();
+    }
 
     /**
      * Forward to a local scope (scopeXxx on the model) or to the QueryBuilder.
@@ -108,6 +168,10 @@ class ModelQuery
     {
         if (str_contains($relation, '.')) {
             [$head, $rest] = explode('.', $relation, 2);
+            if (($operator === '<' && $count === 1) || (in_array($operator, ['=', '<='], true) && $count === 0)) {
+                // None at the end of the whole path: also true for a row with no $head at all.
+                return $this->whereHas($head, fn (ModelQuery $q) => $q->whereHas($rest, $callback), '<', 1, $boolean);
+            }
             return $this->whereHas($head, fn (ModelQuery $q) => $q->whereHas($rest, $callback, $operator, $count), '>=', 1, $boolean);
         }
 
@@ -223,7 +287,7 @@ class ModelQuery
      */
     public function chunkById(int $size, callable $callback, ?string $column = null): bool
     {
-        $column ??= (new $this->model())->getPrimaryKey();
+        $column ??= $this->query->qualify((new $this->model())->getPrimaryKey());
 
         return $this->query->chunkById($size, fn (array $rows, int $page) => $callback($this->hydrateAll($rows), $page), $column);
     }
@@ -343,7 +407,8 @@ class ModelQuery
      */
     public function find(int|string $id): ?Model
     {
-        $query = (clone $this->query)->where((new $this->model())->getPrimaryKey(), '=', $id);
+        $key   = (new $this->model())->getPrimaryKey();
+        $query = (clone $this->query)->scope('luany.find', static fn (QueryBuilder $q) => $q->where($q->qualify($key), '=', $id));
         return $this->withQuery($query)->first();
     }
 

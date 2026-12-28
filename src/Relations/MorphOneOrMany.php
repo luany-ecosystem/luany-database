@@ -62,16 +62,14 @@ abstract class MorphOneOrMany extends Relation
 
     protected function query(): QueryBuilder
     {
-        return $this->newRelatedQuery($this->relatedClass)->where($this->typeColumn, '=', $this->morphType);
+        return $this->keyed($this->newRelatedQuery($this->relatedClass), $this->typeColumn, $this->morphType);
     }
 
     public function existenceQuery(string $parentTable, ?\Closure $constraint = null): QueryBuilder
     {
         [$query, $alias] = $this->aliasedRelatedQuery($this->relatedClass, $constraint);
 
-        return $query
-            ->where("{$alias}.{$this->typeColumn}", '=', $this->morphType)
-            ->whereColumn("{$alias}.{$this->idColumn}", '=', "{$parentTable}.{$this->localKey}");
+        return $this->correlated($this->keyed($query, "{$alias}.{$this->typeColumn}", $this->morphType), "{$alias}.{$this->idColumn}", "{$parentTable}.{$this->localKey}");
     }
 
     /**
@@ -87,7 +85,7 @@ abstract class MorphOneOrMany extends Relation
 
         $grouped = [];
         if ($values !== []) {
-            foreach ($this->query()->whereIn($this->idColumn, $values)->get() as $row) {
+            foreach ($this->keyed($this->query(), $this->idColumn, $values)->get() as $row) {
                 $grouped[(string) $row[$this->idColumn]][] = ($this->relatedClass)::hydrateFromRow($row);
             }
         }

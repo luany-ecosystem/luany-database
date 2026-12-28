@@ -52,8 +52,7 @@ class BelongsTo extends Relation
         }
 
 
-        $row = $this->newRelatedQuery($this->relatedClass)
-            ->where($this->ownerKey, '=', $this->foreignValue)
+        $row = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->ownerKey, $this->foreignValue)
             ->first();
 
         return $row !== null
@@ -79,8 +78,7 @@ class BelongsTo extends Relation
         $keyed = [];
 
         if (!empty($foreignValues)) {
-            $rows = $this->newRelatedQuery($this->relatedClass)
-                ->whereIn($this->ownerKey, $foreignValues)
+            $rows = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->ownerKey, $foreignValues)
                 ->get();
 
             foreach ($rows as $row) {
@@ -108,6 +106,6 @@ class BelongsTo extends Relation
     {
         [$query, $alias] = $this->aliasedRelatedQuery($this->relatedClass, $constraint);
 
-        return $query->whereColumn("{$alias}.{$this->ownerKey}", '=', "{$parentTable}.{$this->foreignKey}");
+        return $this->correlated($query, "{$alias}.{$this->ownerKey}", "{$parentTable}.{$this->foreignKey}");
     }
 }

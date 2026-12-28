@@ -51,8 +51,7 @@ class HasOne extends Relation
         }
 
 
-        $row = $this->newRelatedQuery($this->relatedClass)
-            ->where($this->foreignKey, '=', $this->localValue)
+        $row = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->foreignKey, $this->localValue)
             ->first();
 
         return $row !== null
@@ -78,8 +77,7 @@ class HasOne extends Relation
         $keyed = [];
 
         if (!empty($localValues)) {
-            $rows = $this->newRelatedQuery($this->relatedClass)
-                ->whereIn($this->foreignKey, $localValues)
+            $rows = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->foreignKey, $localValues)
                 ->get();
 
             foreach ($rows as $row) {
@@ -110,6 +108,6 @@ class HasOne extends Relation
     {
         [$query, $alias] = $this->aliasedRelatedQuery($this->relatedClass, $constraint);
 
-        return $query->whereColumn("{$alias}.{$this->foreignKey}", '=', "{$parentTable}.{$this->localKey}");
+        return $this->correlated($query, "{$alias}.{$this->foreignKey}", "{$parentTable}.{$this->localKey}");
     }
 }

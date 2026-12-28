@@ -179,4 +179,19 @@ class MigrationRobustnessTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->runner()->rollbackLast(0);
     }
+
+    public function test_a_reference_to_a_column_that_gets_its_unique_index_later(): void
+    {
+        $this->pdo->exec('PRAGMA foreign_keys = ON');
+        $this->anonymous('2026_01_01_000001_create_par_table.php', 'par', '$pdo->exec("ALTER TABLE par ADD COLUMN code TEXT");');
+        $this->anonymous('2026_01_01_000002_create_ch_table.php', 'ch', '$pdo->exec("CREATE TABLE ch2 (id INTEGER PRIMARY KEY, code TEXT REFERENCES par(code))");');
+        $this->anonymous('2026_01_01_000003_create_idx_table.php', 'idx', '$pdo->exec("CREATE UNIQUE INDEX par_code ON par(code)");');
+
+        $this->assertSame(3, $this->runner()->run());
+
+        // Checked again from now on.
+        $this->anonymous('2026_01_01_000004_create_bad_table.php', 'bad', '$pdo->exec("INSERT INTO ch2 (code) VALUES (\'nobody\')");');
+        $this->expectExceptionMessage('reference a missing row');
+        $this->runner()->run();
+    }
 }

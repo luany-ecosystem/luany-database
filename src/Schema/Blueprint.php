@@ -283,7 +283,10 @@ class Blueprint
 
         $name = strtolower($this->table . '_' . implode('_', (array) $columns) . '_' . $type);
 
-        return (string) preg_replace('/[^a-z0-9_]/', '_', $name);
+        $name = (string) preg_replace('/[^a-z0-9_]/', '_', $name);
+
+        // MySQL allows 64 characters; PostgreSQL cuts at 63, which can make two names equal.
+        return strlen($name) <= 64 ? $name : substr($name, 0, 54) . '_' . substr(hash('sha256', $name), 0, 8);
     }
 
     public static function pluralize(string $word): string

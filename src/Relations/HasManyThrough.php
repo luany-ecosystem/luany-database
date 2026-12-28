@@ -35,6 +35,7 @@ class HasManyThrough extends Relation
         private readonly string $localKey,        // on parent
         private readonly string $secondLocalKey,  // on through table
         private readonly mixed $localValue,
+        private readonly ?string $throughDeletedAt = null,
     ) {}
 
     /**
@@ -48,7 +49,7 @@ class HasManyThrough extends Relation
 
         return array_map(
             fn (array $row) => $this->hydrate($row),
-            $this->baseQuery()->where("{$this->throughTable}.{$this->firstKey}", '=', $this->localValue)->get()
+            $this->keyed($this->baseQuery(), "{$this->throughTable}.{$this->firstKey}", $this->localValue)->get()
         );
     }
 
@@ -64,7 +65,7 @@ class HasManyThrough extends Relation
 
         $grouped = [];
         if ($values !== []) {
-            foreach ($this->baseQuery()->whereIn("{$this->throughTable}.{$this->firstKey}", $values)->get() as $row) {
+            foreach ($this->keyed($this->baseQuery(), "{$this->throughTable}.{$this->firstKey}", $values)->get() as $row) {
                 $grouped[(string) $row[self::THROUGH_KEY]][] = $this->hydrate($row);
             }
         }
@@ -79,14 +80,24 @@ class HasManyThrough extends Relation
     {
         [$query, $alias] = $this->aliasedRelatedQuery($this->relatedClass, $constraint);
 
-        return $query
-            ->join($this->throughTable, "{$this->throughTable}.{$this->secondLocalKey}", '=', "{$alias}.{$this->secondKey}")
-            ->whereColumn("{$this->throughTable}.{$this->firstKey}", '=', "{$parentTable}.{$this->localKey}");
+        return $this->correlated($this->withoutTrashedThrough($query)
+            ->join($this->throughTable, "{$this->throughTable}.{$this->secondLocalKey}", '=', "{$alias}.{$this->secondKey}"), "{$this->throughTable}.{$this->firstKey}", "{$parentTable}.{$this->localKey}");
     }
 
     public function getConnection(): Connection
     {
         return $this->connection;
+    }
+
+    /** Rows of a soft-deleted intermediate model lead nowhere. */
+    private function withoutTrashedThrough(QueryBuilder $query): QueryBuilder
+    {
+        if ($this->throughDeletedAt === null) {
+            return $query;
+        }
+        $column = "{$this->throughTable}.{$this->throughDeletedAt}";
+
+        return $query->scope('luany.through', static fn (QueryBuilder $q) => $q->whereNull($column));
     }
 
     private function baseQuery(): QueryBuilder
@@ -95,7 +106,7 @@ class HasManyThrough extends Relation
         $related      = new $this->relatedClass();
         $relatedTable = $related->getTable();
 
-        return $this->newRelatedQuery($this->relatedClass)
+        return $this->withoutTrashedThrough($this->newRelatedQuery($this->relatedClass))
             ->select("{$relatedTable}.*", "{$this->throughTable}.{$this->firstKey} AS " . self::THROUGH_KEY)
             ->join(
                 $this->throughTable,

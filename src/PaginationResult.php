@@ -25,7 +25,7 @@ namespace Luany\Database;
  *   $page->hasMore()   // true if there is a next page
  *   $page->toArray()   // all of the above as an array
  */
-final class PaginationResult
+final class PaginationResult implements \JsonSerializable
 {
     public readonly int  $lastPage;
     public readonly ?int $from;
@@ -70,6 +70,12 @@ final class PaginationResult
     public function hasPrev(): bool
     {
         return $this->currentPage > 1;
+    }
+
+    /** @return array<string, mixed> the same as toArray(), for json_encode() */
+    public function jsonSerialize(): array
+    {
+        return $this->toArray();
     }
 
     /**

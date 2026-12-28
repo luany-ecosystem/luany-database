@@ -37,6 +37,16 @@ final class MySqlSchemaGrammar extends SchemaGrammar
         };
     }
 
+    /** TEXT, JSON and BLOB columns only take a default written as an expression (MySQL 8.0.13). */
+    protected function defaultValue(ColumnDefinition $column): string
+    {
+        $sql = parent::defaultValue($column);
+
+        return $sql !== 'NULL' && in_array($column->type, ['text', 'longText', 'json', 'binary'], true) && !str_starts_with($sql, '(')
+            ? "({$sql})"
+            : $sql;
+    }
+
     protected function unsignedSuffix(ColumnDefinition $column): string
     {
         return $column->unsigned ? ' UNSIGNED' : '';

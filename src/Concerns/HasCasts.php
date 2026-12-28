@@ -87,7 +87,7 @@ trait HasCasts
         return match ($type) {
             'int', 'integer'              => (int) $value,
             'float', 'double', 'real'     => (float) $value,
-            'decimal'                     => number_format((float) $value, (int) ($argument ?? 2), '.', ''),
+            'decimal'                     => self::roundDecimal($value, (int) ($argument ?? 2)),
             'bool', 'boolean'             => $this->toBool($value),
             'string'                      => (string) $value,
             'array', 'json'               => $this->decodeJson($key, $value),
@@ -124,7 +124,9 @@ trait HasCasts
                 ? $value
                 : json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
             'datetime', 'immutable_datetime',
-            'timestamp'                   => $this->normaliseDate($key, $value)->format($this->dateFormat),
+            // In the application's time zone, the one it is read back in.
+            'timestamp'                   => $this->normaliseDate($key, $value)
+                ->setTimezone(new \DateTimeZone(date_default_timezone_get()))->format($this->dateFormat),
             'date', 'immutable_date'      => $this->normaliseDate($key, $value)->format('Y-m-d'),
             default                       => $value,
         };
@@ -176,6 +178,32 @@ trait HasCasts
         }
 
         return self::$castInstances[$cast] ??= new $cast();
+    }
+
+    /** Round half up on the digits: a float has only 15 to 17 of them. */
+    private static function roundDecimal(mixed $value, int $scale): string
+    {
+        if (!is_string($value) || preg_match('/^(-?)(\d+)(?:\.(\d*))?$/', $value, $m) !== 1) {
+            return number_format((float) $value, $scale, '.', '');
+        }
+
+        $fraction = str_pad($m[3] ?? '', $scale + 1, '0');
+        $digits   = str_split($m[2] . substr($fraction, 0, $scale));
+        if ($fraction[$scale] >= '5') {
+            for ($i = count($digits) - 1; $i >= 0 && $digits[$i] === '9'; $i--) {
+                $digits[$i] = '0';
+            }
+            if ($i >= 0) {
+                $digits[$i] = (string) ((int) $digits[$i] + 1);
+            } else {
+                array_unshift($digits, '1');
+            }
+        }
+        $text    = implode('', $digits);
+        $integer = ltrim(substr($text, 0, strlen($text) - $scale), '0');
+        $result  = ($integer === '' ? '0' : $integer) . ($scale > 0 ? '.' . substr($text, -$scale) : '');
+
+        return trim($text, '0') === '' ? $result : $m[1] . $result;
     }
 
     private function toBool(mixed $value): bool

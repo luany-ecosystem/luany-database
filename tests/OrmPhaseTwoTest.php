@@ -223,7 +223,7 @@ class OrmPhaseTwoTest extends TestCase
         $this->assertSame([$r1->getKey()], array_map('intval', $changes['detached']));
         $this->assertSame(['b', 'c'], array_map(fn ($r) => $r->name, P2User::find($ana->getKey())->roles));
 
-        $this->assertSame(['attached' => [], 'detached' => []], $ana->roles()->sync([$r2->getKey(), $r3->getKey()]));
+        $this->assertSame(['attached' => [], 'detached' => [], 'updated' => []], $ana->roles()->sync([$r2->getKey(), $r3->getKey()]));
     }
 
     public function test_eager_load_belongs_to_many_in_one_query(): void

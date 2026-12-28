@@ -68,6 +68,24 @@ abstract class Relation
     }
 
     /**
+     * Only the rows of the given parent (or parents): kept apart from the
+     * conditions of the constraint, so an orWhere() there stays inside.
+     *
+     * @param mixed $value the key, or a list of keys
+     */
+    protected function keyed(QueryBuilder $query, string $column, mixed $value): QueryBuilder
+    {
+        return $query->scope('luany.key.' . $column, static fn (QueryBuilder $q) => is_array($value)
+            ? $q->whereIn($column, array_values($value))
+            : $q->where($column, '=', $value));
+    }
+
+    protected function correlated(QueryBuilder $query, string $column, string $parentColumn): QueryBuilder
+    {
+        return $query->scope('luany.key.' . $column, static fn (QueryBuilder $q) => $q->whereColumn($column, '=', $parentColumn));
+    }
+
+    /**
      * Related query aliased for use inside a correlated subquery, with the
      * user constraint applied after aliasing (so nested whereHas() inside the
      * constraint correlates with the alias).
