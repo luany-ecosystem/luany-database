@@ -6,7 +6,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.13.0] — 2026-12-28
 
 Fixes for the defects found by a full audit. Read "Changed" before updating.
 
