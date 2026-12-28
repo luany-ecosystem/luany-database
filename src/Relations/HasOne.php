@@ -68,7 +68,7 @@ class HasOne extends Relation
     {
         // Collect all unique, non-null local key values
         $localValues = array_values(array_unique(array_filter(
-            array_map(fn(Model $m) => $m->getAttribute($this->localKey), $models),
+            array_map(fn(Model $m) => $m->relationKey($this->localKey), $models),
             fn($v) => $v !== null,
         )));
 
@@ -77,8 +77,7 @@ class HasOne extends Relation
         $keyed = [];
 
         if (!empty($localValues)) {
-            $rows = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->foreignKey, $localValues)
-                ->get();
+            $rows = $this->rowsFor($this->newRelatedQuery($this->relatedClass)->selectKey($this->foreignKey), $this->foreignKey, $localValues);
 
             foreach ($rows as $row) {
                 $fkVal = $row[$this->foreignKey];

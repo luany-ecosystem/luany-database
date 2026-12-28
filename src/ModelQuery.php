@@ -295,11 +295,12 @@ class ModelQuery
     /**
      * Iterate models one at a time (no eager loading).
      *
+     * @param bool $stream see QueryBuilder::cursor()
      * @return \Generator<int, TModel>
      */
-    public function cursor(): \Generator
+    public function cursor(bool $stream = false): \Generator
     {
-        foreach ($this->query->cursor() as $row) {
+        foreach ($this->query->cursor($stream) as $row) {
             yield ($this->model)::hydrateFromRow($row);
         }
     }

@@ -62,6 +62,16 @@ class IntegrationWidget extends Model
     protected array $fillable = ['name', 'qty'];
 }
 
+class IntegrationNumber extends Model
+{
+    protected string $table = 'lu_numbers';
+
+    public function same(): \Luany\Database\Relations\BelongsTo
+    {
+        return $this->belongsTo(IntegrationNumber::class, 'id', 'id');
+    }
+}
+
 /**
  * Runs against a real MySQL / PostgreSQL server when LUANY_DB_DRIVER is set
  * (see the "drivers" job in .github/workflows/ci.yml). Skipped otherwise.
@@ -426,5 +436,63 @@ class DriverIntegrationTest extends TestCase
             'username' => getenv('LUANY_DB_USER') ?: 'luany',
             'password' => getenv('LUANY_DB_PASS') ?: 'secret',
         ]);
+    }
+
+    // ── Known limitations fixed in 1.14 ─────────────────────────────────────
+
+    private function numbers(int $rows): void
+    {
+        $this->conn->getPdo()->exec('DROP TABLE IF EXISTS lu_numbers');
+        $this->conn->getPdo()->exec('CREATE TABLE lu_numbers (id INT PRIMARY KEY, name VARCHAR(100) NOT NULL)');
+        $digits = '(SELECT 0 AS d' . implode('', array_map(fn ($d) => " UNION ALL SELECT {$d}", range(1, 9))) . ')';
+        $this->conn->getPdo()->exec("INSERT INTO lu_numbers SELECT n, CONCAT('row ', n) FROM (SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d AS n
+            FROM {$digits} a, {$digits} b, {$digits} c, {$digits} e, {$digits} f) x WHERE n < {$rows}");
+    }
+
+    public function test_a_streamed_cursor_does_not_hold_the_result_in_memory(): void
+    {
+        $this->numbers(70000);
+        $query = (new QueryBuilder($this->conn))->table('lu_numbers')->where('id', '>=', 1)->where('name', '!=', "it's")->orderBy('id');
+
+        memory_reset_peak_usage();
+        $start = memory_get_usage();
+        $seen  = 0;
+        foreach ($query->cursor(stream: true) as $row) {
+            $this->assertSame(++$seen, $row['id']);
+            if ($seen % 20000 === 0) { // the connection is free for other queries
+                $this->assertSame('row 5', (new QueryBuilder($this->conn))->table('lu_numbers')->where('id', '=', 5)->first()['name']);
+                (new QueryBuilder($this->conn))->table('lu_numbers')->where('id', '=', $seen)->update(['name' => 'changed']);
+            }
+        }
+        $this->assertSame(69999, $seen);
+        $this->assertLessThan(3 * 1024 * 1024, memory_get_peak_usage() - $start);
+
+        foreach ($query->cursor(stream: true) as $row) {
+            break; // stopping early leaves nothing behind
+        }
+        $this->assertSame(3, (new QueryBuilder($this->conn))->table('lu_numbers')->where('name', '=', 'changed')->count());
+
+        $this->expectException(\LogicException::class);
+        $this->conn->transaction(fn () => iterator_to_array($query->cursor(stream: true)));
+    }
+
+    public function test_distinct_count_with_repeated_column_names(): void
+    {
+        $this->numbers(30);
+        $join = fn () => (new QueryBuilder($this->conn))->table('lu_numbers')->alias('a')->join('lu_numbers AS b', 'b.id', '=', 'a.id')->where('a.id', '<', 20)->distinct();
+        $this->assertSame(20, $join()->count());
+        $this->assertSame(20, $join()->select('a.id', 'b.id')->count());
+        $this->assertSame(20, $join()->paginate(5, 1)->total);
+        $this->assertSame(20, $this->conn->transaction(fn () => $join()->count()));
+        $this->assertSame($join()->select('a.id')->limit(7)->count(), $join()->limit(7)->count());
+    }
+
+    public function test_eager_loading_more_parents_than_a_query_has_parameters(): void
+    {
+        $this->numbers(70000);
+        $numbers = IntegrationNumber::with(['same' => fn ($q) => $q->select('name')])->orderBy('id')->get();
+        foreach ([0, 29999, 30000, 65535, 69999] as $id) {
+            $this->assertSame("row {$id}", $numbers[$id]->same->name);
+        }
     }
 }

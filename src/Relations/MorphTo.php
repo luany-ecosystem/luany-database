@@ -33,8 +33,8 @@ class MorphTo extends Relation
 
     public function getResults(): ?Model
     {
-        $type = $this->child->getAttribute($this->typeColumn);
-        $id   = $this->child->getAttribute($this->idColumn);
+        $type = $this->child->relationKey($this->typeColumn);
+        $id   = $this->child->relationKey($this->idColumn);
 
         if ($type === null || $type === '' || $id === null) {
             return null;
@@ -56,8 +56,8 @@ class MorphTo extends Relation
     {
         $idsByType = [];
         foreach ($models as $model) {
-            $type = $model->getAttribute($this->typeColumn);
-            $id   = $model->getAttribute($this->idColumn);
+            $type = $model->relationKey($this->typeColumn);
+            $id   = $model->relationKey($this->idColumn);
             if ($type !== null && $type !== '' && $id !== null) {
                 $idsByType[(string) $type][] = $id;
             }
@@ -68,7 +68,7 @@ class MorphTo extends Relation
             $class = Model::resolveMorphClass($type);
             $key   = $this->ownerKey ?? (new $class())->getPrimaryKey();
 
-            foreach ($this->keyed($this->newRelatedQuery($class), $key, array_values(array_unique($ids)))->get() as $row) {
+            foreach ($this->rowsFor($this->newRelatedQuery($class)->selectKey($key), $key, array_values(array_unique($ids))) as $row) {
                 $owners[$type][(string) $row[$key]] = $class::hydrateFromRow($row);
             }
         }

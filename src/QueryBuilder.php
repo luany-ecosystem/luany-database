@@ -179,6 +179,31 @@ class QueryBuilder
     }
 
     /**
+     * Add a column to a select() list that does not have it. Relations match
+     * rows to their parents with it.
+     *
+     * @internal
+     */
+    public function selectKey(string $column): static
+    {
+        $wrapped = $this->grammar->wrap($column);
+        foreach ($this->columns as $selected) {
+            if ($selected === '*' || $selected === $wrapped || str_ends_with($selected, '.*') || str_ends_with($selected, '.' . $wrapped)) {
+                return $this;
+            }
+        }
+        $this->columns[] = $wrapped;
+
+        return $this;
+    }
+
+    /** @internal */
+    public function isLimited(): bool
+    {
+        return $this->limitVal !== null || $this->offsetVal !== null;
+    }
+
+    /**
      * Add a raw SELECT expression. The expression is NOT escaped — never pass user input.
      *
      * @param array<int, mixed> $bindings
@@ -629,10 +654,24 @@ class QueryBuilder
      * Iterate matching rows one at a time without building the whole array.
      *
      * @return \Generator<int, array<string, mixed>>
+     *
+     * MySQL and PostgreSQL send the whole result first, and PHP keeps it in
+     * memory. With $stream the rows arrive as they are read, on a second
+     * connection that closes when the loop ends: the loop can still run other
+     * queries. Not available inside a transaction, whose changes the second
+     * connection would not see.
+     *
+     * @throws \LogicException $stream inside a transaction, or on a connection that cannot open another
      */
-    public function cursor(): \Generator
+    public function cursor(bool $stream = false): \Generator
     {
         $this->requireTable();
+
+        if ($stream) {
+            yield from $this->connection->stream($this->compileSelect(), $this->selectQueryBindings());
+            return;
+        }
+
         $stmt = $this->connection->execute($this->compileSelect(), $this->selectQueryBindings());
 
         while (($row = $stmt->fetch(\PDO::FETCH_ASSOC)) !== false) {
@@ -950,13 +989,30 @@ class QueryBuilder
         if ($this->groups !== [] || $this->havings !== [] || $this->distinct) {
             $inner = $this->compileSelect(null, null, false);
             $sql   = "SELECT COUNT(*) FROM ({$inner}) AS luany_count";
-            $value = $this->query($sql, $this->allBindings())->fetchColumn();
+            try {
+                $value = $this->query($sql, $this->allBindings())->fetchColumn();
+            } catch (\PDOException $e) {
+                // MySQL refuses two columns with the same name in a subquery (a join of tables that both have an id).
+                if ($this->grammar->getDriver() !== 'mysql' || ($e->errorInfo[1] ?? null) !== 1060) {
+                    throw $e;
+                }
+                $value = $this->query($this->countWithColumnNames($inner), $this->allBindings())->fetchColumn();
+            }
         } else {
             $sql   = 'SELECT COUNT(*)' . $this->compileFrom() . $this->compileWheres();
             $value = $this->query($sql, $this->whereBindings())->fetchColumn();
         }
 
         return (int) ($value[0] ?? 0);
+    }
+
+    /** The same count, with a name of its own for each column of the subquery. */
+    private function countWithColumnNames(string $inner): string
+    {
+        $total = $this->connection->execute($this->compileSelect(0, 0, false), $this->allBindings())->columnCount();
+        $names = implode(', ', array_map(static fn (int $n) => "c{$n}", range(1, $total)));
+
+        return "WITH luany_count ({$names}) AS ({$inner}) SELECT COUNT(*) FROM luany_count";
     }
 
     private function aggregate(string $function, string $column): mixed
