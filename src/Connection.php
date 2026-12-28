@@ -359,14 +359,14 @@ class Connection
                 if ($token === '?' && $list !== null) {
                     $value = $list[$position++] ?? null;
                     if (is_float($value) && is_finite($value)) {
-                        return var_export($value, true);
+                        return '(' . var_export($value, true) . ')'; // "x -?" with -0.5 must not become a comment
                     }
                     $left[] = $value;
                 } elseif ($token[0] === ':') {
                     $key   = array_key_exists($token, $bindings) ? $token : substr($token, 1);
                     $value = $bindings[$key] ?? null;
                     if (is_float($value) && is_finite($value)) {
-                        return var_export($value, true);
+                        return '(' . var_export($value, true) . ')'; // "x -?" with -0.5 must not become a comment
                     }
                     if (array_key_exists($key, $bindings)) {
                         $left[$key] = $value;

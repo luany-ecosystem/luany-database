@@ -71,13 +71,18 @@ class ModelQuery
 
     /**
      * Delete the matching rows (soft delete on models that use SoftDeletes).
-     * Returns how many.
+     * Returns how many. Rows already in the trash keep the date they were deleted.
      */
     public function delete(): int
     {
-        return method_exists($this->model, 'getDeletedAtColumn')
-            ? $this->query->update([$this->deletedAtColumn() => date('Y-m-d H:i:s')])
-            : $this->query->delete();
+        if (!method_exists($this->model, 'getDeletedAtColumn')) {
+            return $this->query->delete();
+        }
+        $column = $this->deletedAtColumn();
+        $query  = clone $this->query;
+        $query->scope('not deleted yet', static fn (QueryBuilder $q) => $q->whereNull($q->qualify($column)));
+
+        return $query->update([$column => date('Y-m-d H:i:s')]);
     }
 
     /** Remove the matching rows from the table, whatever the model. */

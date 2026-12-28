@@ -14,7 +14,7 @@ Fixes for the defects found by a full audit. Read "Changed" before updating.
 - **`orWhere()` escaped the conditions the framework adds.** `where(a)->orWhere(b)` returned soft-deleted rows, `find($id)` could return another row, `whereHas()` / `withCount()` / constrained eager loading matched rows of other parents, and `chunkById()` never ended. The framework's conditions are now kept apart: `WHERE scope AND (your conditions)`.
 - **`limit(1)->delete()` emptied the table**, and `limit()->update()` changed every row: the limit was ignored. Both now throw a `LogicException`, as they already did for joins.
 - **Text changes that look like the same number were not saved**: `'01234'` → `'1234'`, `'1000'` → `'1e3'`, long account numbers. `save()` returned `true` and wrote nothing.
-- **`Post::query()->…->delete()` removed the rows** of a model with soft deletes. It sets `deleted_at` now; `forceDelete()` removes them.
+- **`Post::query()->…->delete()` removed the rows** of a model with soft deletes. It sets `deleted_at` now; `forceDelete()` removes them. Rows already in the trash keep their date.
 - Saving a soft-deleted model wrote nothing and returned `true`. Edits made before `restore()` or `delete()` were lost.
 - **SQLite: rebuilding a table inside a migration deleted its child rows** (`ON DELETE CASCADE`). Foreign keys are off during a migration, and references are checked before the commit.
 - PostgreSQL: `false` as a value failed (`invalid input syntax for type boolean`).

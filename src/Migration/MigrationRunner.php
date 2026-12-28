@@ -384,15 +384,16 @@ class MigrationRunner
         // switched off here, and what the migration left is checked before the commit.
         $foreignKeys = $driver === 'sqlite' && (int) $this->pdo->query('PRAGMA foreign_keys')->fetchColumn() === 1;
         $broken      = [];
+        $unchecked   = [];
         if ($foreignKeys) {
-            $broken = $this->brokenReferences();
+            $broken = $this->brokenReferences($unchecked);
             $this->pdo->exec('PRAGMA foreign_keys = OFF');
         }
 
         try {
             $this->pdo->beginTransaction();
             $step();
-            if ($foreignKeys && ($new = array_diff_key($this->brokenReferences(), $broken)) !== []) {
+            if ($foreignKeys && ($new = array_diff_key($this->brokenReferences($unchecked), $broken)) !== []) {
                 throw new \RuntimeException(
                     'The migration left ' . count($new) . ' row(s) that reference a missing row (' . implode(', ', array_slice(array_values($new), 0, 3))
                     . '). ON DELETE rules do not run inside a SQLite migration: delete the child rows in it too. Nothing was changed.'
@@ -412,12 +413,36 @@ class MigrationRunner
         }
     }
 
-    /** @return array<string, string> key => description of each row whose foreign key matches nothing */
-    private function brokenReferences(): array
+    /**
+     * Each row whose foreign key matches nothing, table by table: SQLite cannot
+     * check a table that references a column without a unique index ("foreign
+     * key mismatch"), which a later migration may add. Such a table is left out,
+     * now and in the next calls, because its old rows cannot be told from new ones.
+     *
+     * @param array<string, true> $unchecked tables left out
+     * @return array<string, string> key => description
+     */
+    private function brokenReferences(array &$unchecked): array
     {
         $broken = [];
-        foreach ($this->pdo->query('PRAGMA foreign_key_check')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
-            $broken[implode('|', [$row['table'], $row['rowid'], $row['parent']])] = "{$row['table']} #{$row['rowid']} → {$row['parent']}";
+        /** @var list<string> $tables */
+        $tables = $this->pdo->query("SELECT name FROM sqlite_master WHERE type = 'table'")->fetchAll(\PDO::FETCH_COLUMN);
+        foreach ($tables as $table) {
+            if (isset($unchecked[$table])) {
+                continue;
+            }
+            try {
+                $rows = $this->pdo->query('PRAGMA foreign_key_check("' . str_replace('"', '""', $table) . '")')->fetchAll(\PDO::FETCH_ASSOC);
+            } catch (\PDOException $e) {
+                if (!str_contains($e->getMessage(), 'foreign key mismatch')) {
+                    throw $e;
+                }
+                $unchecked[$table] = true;
+                continue;
+            }
+            foreach ($rows as $row) {
+                $broken[implode('|', [$row['table'], $row['rowid'], $row['parent']])] = "{$row['table']} #{$row['rowid']} → {$row['parent']}";
+            }
         }
 
         return $broken;
