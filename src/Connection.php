@@ -34,7 +34,7 @@ class Connection
 
     private ?QueryObserver $observer = null;
 
-    /** @var array<int, callable(): void> run when the outermost transaction commits */
+    /** @var array<int, array{0: int, 1: callable(): void}> [transaction level, callback], run when the outermost one commits */
     private array $afterCommit = [];
 
     private function __construct(\PDO $pdo)
@@ -256,7 +256,8 @@ class Connection
     /**
      * Run $callback once the data is committed: right away outside a
      * transaction, after the outermost commit inside one. A rollback of the
-     * outermost transaction drops it (nothing was changed).
+     * transaction it was registered in, or of one around it, drops it
+     * (nothing was changed).
      */
     public function afterCommit(callable $callback): void
     {
@@ -265,7 +266,7 @@ class Connection
             return;
         }
 
-        $this->afterCommit[] = $callback;
+        $this->afterCommit[] = [$this->transactionLevel, $callback];
     }
 
     /**
@@ -294,12 +295,17 @@ class Connection
      */
     private function run(string $sql, array $bindings): \PDOStatement
     {
-        $stmt = $this->pdo->prepare($sql);
-
         if (!$this->typedIntegers()) {
-            $stmt->execute($bindings);
+            // PDO sends false as '', which PostgreSQL refuses; '0' and '1' suit BOOLEAN and numbers alike.
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->execute(array_map(static fn (mixed $value) => is_bool($value) ? ($value ? '1' : '0') : $value, $bindings));
             return $stmt;
         }
+
+        if ($this->getDriverName() === 'sqlite') {
+            [$sql, $bindings] = $this->withFloats($sql, $bindings);
+        }
+        $stmt = $this->pdo->prepare($sql);
 
         // Bind integers as integers: SQLite compares an INTEGER with a TEXT
         // parameter as text (SUM(x) > '10' is always false).
@@ -316,6 +322,64 @@ class Connection
 
         $stmt->execute();
         return $stmt;
+    }
+
+    /**
+     * PDO has no type for floats: they are sent as text, and SQLite compares
+     * the text '40.5' with a number as greater than any number. Whole floats
+     * are sent as integers; the others are written in the SQL.
+     *
+     * @param array<int|string, mixed> $bindings
+     * @return array{0: string, 1: array<int|string, mixed>}
+     */
+    private function withFloats(string $sql, array $bindings): array
+    {
+        $literals = false;
+        foreach ($bindings as $key => $value) {
+            if (is_float($value) && is_finite($value)) {
+                if (floor($value) === $value && abs($value) < 2 ** 53) {
+                    $bindings[$key] = (int) $value;
+                } else {
+                    $literals = true;
+                }
+            }
+        }
+        if (!$literals) {
+            return [$sql, $bindings];
+        }
+
+        $position = 0;
+        $left     = [];
+        $list     = array_is_list($bindings) ? $bindings : null;
+        // Quoted texts, names and comments are skipped: a ? or :name inside them is not a placeholder.
+        $sql = (string) preg_replace_callback(
+            '~\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/|\?|:[A-Za-z_]\w*~s',
+            static function (array $match) use (&$position, &$left, $list, $bindings): string {
+                $token = $match[0];
+                if ($token === '?' && $list !== null) {
+                    $value = $list[$position++] ?? null;
+                    if (is_float($value) && is_finite($value)) {
+                        return var_export($value, true);
+                    }
+                    $left[] = $value;
+                } elseif ($token[0] === ':') {
+                    $key   = array_key_exists($token, $bindings) ? $token : substr($token, 1);
+                    $value = $bindings[$key] ?? null;
+                    if (is_float($value) && is_finite($value)) {
+                        return var_export($value, true);
+                    }
+                    if (array_key_exists($key, $bindings)) {
+                        $left[$key] = $value;
+                    }
+                }
+
+                return $token;
+            },
+            $sql
+        );
+
+        // Values beyond the placeholders stay, so PDO reports the mistake as before.
+        return [$sql, $list === null ? $left : array_merge($left, array_slice($list, $position))];
     }
 
     /**
@@ -347,7 +411,16 @@ class Connection
     public function beginTransaction(): bool
     {
         if ($this->transactionLevel === 0) {
-            $ok = $this->pdo->inTransaction() ? true : $this->pdo->beginTransaction();
+            try {
+                $ok = $this->pdo->inTransaction() ? true : $this->pdo->beginTransaction();
+            } catch (\PDOException $e) {
+                // Closed by the server while idle: nothing was done yet, so open it again.
+                if ($this->reconnector === null || !self::causedByLostConnection($e)) {
+                    throw $e;
+                }
+                $this->reconnect();
+                $ok = $this->pdo->beginTransaction();
+            }
         } else {
             $this->pdo->exec('SAVEPOINT ' . $this->savepoint($this->transactionLevel + 1));
             $ok = true;
@@ -371,6 +444,9 @@ class Connection
 
         $this->pdo->exec('RELEASE SAVEPOINT ' . $this->savepoint($this->transactionLevel));
         $this->transactionLevel--;
+        foreach ($this->afterCommit as $i => [$level]) {
+            $this->afterCommit[$i][0] = min($level, $this->transactionLevel); // they wait for the outer one now
+        }
         return true;
     }
 
@@ -386,6 +462,7 @@ class Connection
         }
 
         $this->pdo->exec('ROLLBACK TO SAVEPOINT ' . $this->savepoint($this->transactionLevel));
+        $this->afterCommit = array_values(array_filter($this->afterCommit, fn (array $entry) => $entry[0] < $this->transactionLevel));
         $this->transactionLevel--;
         return true;
     }
@@ -429,8 +506,17 @@ class Connection
 
     private function runAfterCommit(): void
     {
-        while (($callback = array_shift($this->afterCommit)) !== null) {
-            $callback();
+        // The data is committed: one that fails must not stop the others.
+        $failure = null;
+        while (($entry = array_shift($this->afterCommit)) !== null) {
+            try {
+                $entry[1]();
+            } catch (\Throwable $e) {
+                $failure ??= $e;
+            }
+        }
+        if ($failure !== null) {
+            throw $failure;
         }
     }
 

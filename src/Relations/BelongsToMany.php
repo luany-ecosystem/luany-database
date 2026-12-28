@@ -64,7 +64,7 @@ class BelongsToMany extends Relation
 
         return array_map(
             fn (array $row) => $this->hydrate($row),
-            $this->baseQuery()->where("{$this->pivotTable}.{$this->foreignPivotKey}", '=', $this->parentValue)->get()
+            $this->keyed($this->baseQuery(), "{$this->pivotTable}.{$this->foreignPivotKey}", $this->parentValue)->get()
         );
     }
 
@@ -81,8 +81,7 @@ class BelongsToMany extends Relation
         $grouped = [];
 
         if ($parentValues !== []) {
-            $rows = $this->baseQuery()
-                ->whereIn("{$this->pivotTable}.{$this->foreignPivotKey}", $parentValues)
+            $rows = $this->keyed($this->baseQuery(), "{$this->pivotTable}.{$this->foreignPivotKey}", $parentValues)
                 ->get();
 
             foreach ($rows as $row) {
@@ -97,30 +96,45 @@ class BelongsToMany extends Relation
     }
 
     /**
-     * Insert pivot rows. $ids: an id, a list of ids, or [id => [extra columns]].
+     * Insert pivot rows, all or none. $ids: an id or model, a list of them, or [id => [extra columns]].
      *
-     * @param int|string|array<int|string, mixed> $ids
-     * @param array<string, mixed>                $attributes Extra pivot columns for every row
+     * @param int|string|Model|array<int|string, mixed> $ids
+     * @param array<string, mixed>                      $attributes Extra pivot columns for every row
      */
-    public function attach(int|string|array $ids, array $attributes = []): void
+    public function attach(int|string|Model|array $ids, array $attributes = []): void
     {
         $parent = $this->requireParent('attach');
 
+        // One INSERT for each set of columns (usually one in all).
+        $rows = [];
         foreach ($this->normaliseIds($ids) as $id => $extra) {
-            $this->pivot()->insert(array_merge($attributes, $extra, [
+            $row = array_merge($attributes, $extra, [
                 $this->foreignPivotKey => $parent,
                 $this->relatedPivotKey => $id,
-            ]));
+            ]);
+            ksort($row);
+            $rows[implode(',', array_keys($row))][] = $row;
         }
+        $batches = [];
+        foreach ($rows as $group) {
+            array_push($batches, ...array_chunk($group, 200));
+        }
+
+        $insert = function () use ($batches): void {
+            foreach ($batches as $batch) {
+                $this->pivot()->insert($batch);
+            }
+        };
+        count($batches) > 1 ? $this->connection->transaction($insert) : $insert();
     }
 
     /**
      * Delete pivot rows for the given ids (all of them when null).
      * Returns the number of rows removed.
      *
-     * @param int|string|array<int, int|string>|null $ids
+     * @param int|string|Model|array<int, int|string|Model>|null $ids
      */
-    public function detach(int|string|array|null $ids = null): int
+    public function detach(int|string|Model|array|null $ids = null): int
     {
         $parent = $this->requireParent('detach');
         $query  = $this->pivot()->where($this->foreignPivotKey, '=', $parent);
@@ -137,11 +151,12 @@ class BelongsToMany extends Relation
     }
 
     /**
-     * Make the pivot contain exactly $ids (attaching / detaching as needed).
+     * Make the pivot contain exactly $ids (attaching / detaching as needed, and
+     * updating the extra columns given for ids already attached).
      * Runs in a transaction.
      *
      * @param array<int|string, mixed> $ids List of ids, or [id => [extra columns]]
-     * @return array{attached: array<int, int|string>, detached: array<int, int|string>}
+     * @return array{attached: array<int, int|string>, detached: array<int, int|string>, updated: array<int, int|string>}
      */
     public function sync(array $ids, bool $detaching = true): array
     {
@@ -149,20 +164,31 @@ class BelongsToMany extends Relation
         $wanted = $this->normaliseIds($ids);
 
         return $this->connection->transaction(function () use ($parent, $wanted, $detaching): array {
-            $current = array_map(
-                fn (array $row) => $row[$this->relatedPivotKey],
-                $this->pivot()->select($this->relatedPivotKey)->where($this->foreignPivotKey, '=', $parent)->get()
-            );
-            $currentKeys = array_map('strval', $current);
+            $rows = [];
+            foreach ($this->pivot()->where($this->foreignPivotKey, '=', $parent)->get() as $row) {
+                $rows[(string) $row[$this->relatedPivotKey]] = $row;
+            }
+            $current = array_column($rows, $this->relatedPivotKey);
 
             $detach = $detaching
                 ? array_values(array_filter($current, fn ($id) => !array_key_exists((string) $id, $wanted)))
                 : [];
 
-            $attach = [];
+            $attach = $updated = [];
             foreach ($wanted as $id => $extra) {
-                if (!in_array((string) $id, $currentKeys, true)) {
+                if (!isset($rows[(string) $id])) {
                     $attach[$id] = $extra;
+                    continue;
+                }
+                $changed = array_filter(
+                    $extra,
+                    fn (mixed $value, string $column) => !array_key_exists($column, $rows[(string) $id]) || (string) $rows[(string) $id][$column] !== (string) $value
+                        || ($value === null) !== ($rows[(string) $id][$column] === null),
+                    ARRAY_FILTER_USE_BOTH
+                );
+                if ($changed !== []) {
+                    $this->pivot()->where($this->foreignPivotKey, '=', $parent)->where($this->relatedPivotKey, '=', $id)->update($changed);
+                    $updated[] = $id;
                 }
             }
 
@@ -173,7 +199,7 @@ class BelongsToMany extends Relation
                 $this->attach($attach);
             }
 
-            return ['attached' => array_keys($attach), 'detached' => $detach];
+            return ['attached' => array_keys($attach), 'detached' => $detach, 'updated' => $updated];
         });
     }
 
@@ -181,9 +207,8 @@ class BelongsToMany extends Relation
     {
         [$query, $alias] = $this->aliasedRelatedQuery($this->relatedClass, $constraint);
 
-        return $query
-            ->join($this->pivotTable, "{$this->pivotTable}.{$this->relatedPivotKey}", '=', "{$alias}.{$this->relatedKey}")
-            ->whereColumn("{$this->pivotTable}.{$this->foreignPivotKey}", '=', "{$parentTable}.{$this->parentKey}");
+        return $this->correlated($query
+            ->join($this->pivotTable, "{$this->pivotTable}.{$this->relatedPivotKey}", '=', "{$alias}.{$this->relatedKey}"), "{$this->pivotTable}.{$this->foreignPivotKey}", "{$parentTable}.{$this->parentKey}");
     }
 
     public function getPivotTable(): string
@@ -258,11 +283,14 @@ class BelongsToMany extends Relation
     }
 
     /**
-     * @param int|string|array<int|string, mixed> $ids
+     * @param int|string|Model|array<int|string, mixed> $ids
      * @return array<int|string, array<string, mixed>> id => extra pivot columns
      */
-    private function normaliseIds(int|string|array $ids): array
+    private function normaliseIds(int|string|Model|array $ids): array
     {
+        if ($ids instanceof Model) {
+            $ids = [$ids];
+        }
         if (!is_array($ids)) {
             return [$ids => []];
         }

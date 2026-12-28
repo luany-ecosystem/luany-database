@@ -53,8 +53,7 @@ class HasMany extends Relation
         }
 
 
-        $rows = $this->newRelatedQuery($this->relatedClass)
-            ->where($this->foreignKey, '=', $this->localValue)
+        $rows = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->foreignKey, $this->localValue)
             ->get();
 
         return array_map(
@@ -83,8 +82,7 @@ class HasMany extends Relation
         $grouped = [];
 
         if (!empty($localValues)) {
-            $rows = $this->newRelatedQuery($this->relatedClass)
-                ->whereIn($this->foreignKey, $localValues)
+            $rows = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->foreignKey, $localValues)
                 ->get();
 
             foreach ($rows as $row) {
@@ -112,6 +110,6 @@ class HasMany extends Relation
     {
         [$query, $alias] = $this->aliasedRelatedQuery($this->relatedClass, $constraint);
 
-        return $query->whereColumn("{$alias}.{$this->foreignKey}", '=', "{$parentTable}.{$this->localKey}");
+        return $this->correlated($query, "{$alias}.{$this->foreignKey}", "{$parentTable}.{$this->localKey}");
     }
 }

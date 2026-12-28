@@ -44,34 +44,36 @@ class MigrationRunner
      */
     public function run(?callable $output = null): int
     {
-        $this->repository->ensureTable();
+        return $this->locked(function () use ($output): int {
+            $this->repository->ensureTable();
 
-        $ran     = $this->repository->getRan();
-        $files   = $this->getFiles();
-        $pending = array_filter($files, fn($f) => !in_array($this->nameFromFile($f), $ran, true));
+            $ran     = $this->repository->getRan();
+            $files   = $this->getFiles();
+            $pending = array_filter($files, fn($f) => !in_array($this->nameFromFile($f), $ran, true));
 
-        if (empty($pending)) {
-            $output && $output('', 'nothing');
-            return 0;
-        }
+            if (empty($pending)) {
+                $output && $output('', 'nothing');
+                return 0;
+            }
 
-        $batch = $this->repository->getLastBatch() + 1;
-        $count = 0;
+            $batch = $this->repository->getLastBatch() + 1;
+            $count = 0;
 
-        foreach ($pending as $file) {
-            $name      = $this->nameFromFile($file);
-            $migration = $this->resolve($file);
+            foreach ($pending as $file) {
+                $name      = $this->nameFromFile($file);
+                $migration = $this->resolve($file);
 
-            $this->runInTransaction(function () use ($migration, $name, $batch): void {
-                $migration->up($this->pdo);
-                $this->repository->record($name, $batch);
-            });
+                $this->runInTransaction(function () use ($migration, $name, $batch): void {
+                    $migration->up($this->pdo);
+                    $this->repository->record($name, $batch);
+                });
 
-            $output && $output($name, 'migrated');
-            $count++;
-        }
+                $output && $output($name, 'migrated');
+                $count++;
+            }
 
-        return $count;
+            return $count;
+        });
     }
 
     /**
@@ -83,28 +85,30 @@ class MigrationRunner
      */
     public function rollback(?callable $output = null, int $steps = 1): int
     {
-        $this->repository->ensureTable();
+        return $this->locked(function () use ($output, $steps): int {
+            $this->repository->ensureTable();
 
-        $count = 0;
+            $count = 0;
 
-        for ($i = 0; $i < max(1, $steps); $i++) {
-            $lastBatch = $this->repository->getLastBatch();
+            for ($i = 0; $i < max(1, $steps); $i++) {
+                $lastBatch = $this->repository->getLastBatch();
 
-            if ($lastBatch === 0) {
-                break;
+                if ($lastBatch === 0) {
+                    break;
+                }
+
+                foreach ($this->repository->getBatch($lastBatch) as $name) {
+                    $this->rollbackOne($name, $output);
+                    $count++;
+                }
             }
 
-            foreach ($this->repository->getBatch($lastBatch) as $name) {
-                $this->rollbackOne($name, $output);
-                $count++;
+            if ($count === 0) {
+                $output && $output('', 'nothing');
             }
-        }
 
-        if ($count === 0) {
-            $output && $output('', 'nothing');
-        }
-
-        return $count;
+            return $count;
+        });
     }
 
     /**
@@ -117,23 +121,25 @@ class MigrationRunner
      */
     public function rollbackLast(int $migrations, ?callable $output = null): int
     {
-        if ($migrations < 1) {
-            throw new \InvalidArgumentException('The number of migrations to roll back must be at least 1.');
-        }
+        return $this->locked(function () use ($migrations, $output): int {
+            if ($migrations < 1) {
+                throw new \InvalidArgumentException('The number of migrations to roll back must be at least 1.');
+            }
 
-        $this->repository->ensureTable();
+            $this->repository->ensureTable();
 
-        $count = 0;
-        foreach ($this->repository->getLast($migrations) as $name) {
-            $this->rollbackOne($name, $output);
-            $count++;
-        }
+            $count = 0;
+            foreach ($this->repository->getLast($migrations) as $name) {
+                $this->rollbackOne($name, $output);
+                $count++;
+            }
 
-        if ($count === 0) {
-            $output && $output('', 'nothing');
-        }
+            if ($count === 0) {
+                $output && $output('', 'nothing');
+            }
 
-        return $count;
+            return $count;
+        });
     }
 
     private function rollbackOne(string $name, ?callable $output): void
@@ -218,8 +224,6 @@ class MigrationRunner
     {
         $driver = $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
 
-        $grammar = new \Luany\Database\Grammar($driver);
-
         $tables = match ($driver) {
             // sqlite_sequence & co. are internal and cannot be dropped.
             'sqlite' => $pdo->query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -228,6 +232,21 @@ class MigrationRunner
                             ->fetchAll(\PDO::FETCH_COLUMN),
             default  => $pdo->query('SHOW TABLES')->fetchAll(\PDO::FETCH_COLUMN),
         };
+
+        $views = match ($driver) {
+            'sqlite' => "SELECT name FROM sqlite_master WHERE type = 'view'",
+            'pgsql'  => 'SELECT viewname FROM pg_views WHERE schemaname = current_schema()',
+            default  => 'SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()',
+        };
+        // Names that come from the database are quoted, not validated: `my-table` is a table too.
+        $q     = $driver === 'pgsql' ? '"' : '`';
+        $quote = static fn (string $name): string => $q . str_replace($q, $q . $q, $name) . $q;
+
+        $views  = $pdo->query($views)->fetchAll(\PDO::FETCH_COLUMN);
+        $tables = array_diff($tables, $views); // SHOW TABLES lists views as well
+        foreach ($views as $view) {
+            $pdo->exec('DROP VIEW IF EXISTS ' . $quote((string) $view) . ($driver === 'pgsql' ? ' CASCADE' : ''));
+        }
 
         if (empty($tables)) {
             return;
@@ -242,7 +261,7 @@ class MigrationRunner
         try {
             foreach ($tables as $table) {
                 $suffix = $driver === 'pgsql' ? ' CASCADE' : '';
-                $pdo->exec('DROP TABLE IF EXISTS ' . $grammar->wrapTable((string) $table) . $suffix);
+                $pdo->exec('DROP TABLE IF EXISTS ' . $quote((string) $table) . $suffix);
             }
         } finally {
             if ($driver === 'mysql') {
@@ -359,10 +378,26 @@ class MigrationRunner
             return;
         }
 
-        $this->pdo->beginTransaction();
+        // SQLite: dropping a table deletes its rows, and with foreign keys on that
+        // cascades. Rebuilding a table (the way to change one) would empty its
+        // children. The pragma does nothing inside a transaction, so it is
+        // switched off here, and what the migration left is checked before the commit.
+        $foreignKeys = $driver === 'sqlite' && (int) $this->pdo->query('PRAGMA foreign_keys')->fetchColumn() === 1;
+        $broken      = [];
+        if ($foreignKeys) {
+            $broken = $this->brokenReferences();
+            $this->pdo->exec('PRAGMA foreign_keys = OFF');
+        }
 
         try {
+            $this->pdo->beginTransaction();
             $step();
+            if ($foreignKeys && ($new = array_diff_key($this->brokenReferences(), $broken)) !== []) {
+                throw new \RuntimeException(
+                    'The migration left ' . count($new) . ' row(s) that reference a missing row (' . implode(', ', array_slice(array_values($new), 0, 3))
+                    . '). ON DELETE rules do not run inside a SQLite migration: delete the child rows in it too. Nothing was changed.'
+                );
+            }
             $this->pdo->commit();
         } catch (\Throwable $e) {
             // The migration itself may have committed/rolled back already.
@@ -370,6 +405,54 @@ class MigrationRunner
                 $this->pdo->rollBack();
             }
             throw $e;
+        } finally {
+            if ($foreignKeys) {
+                $this->pdo->exec('PRAGMA foreign_keys = ON');
+            }
+        }
+    }
+
+    /** @return array<string, string> key => description of each row whose foreign key matches nothing */
+    private function brokenReferences(): array
+    {
+        $broken = [];
+        foreach ($this->pdo->query('PRAGMA foreign_key_check')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $broken[implode('|', [$row['table'], $row['rowid'], $row['parent']])] = "{$row['table']} #{$row['rowid']} → {$row['parent']}";
+        }
+
+        return $broken;
+    }
+
+    /**
+     * One runner at a time: two servers deployed together both start
+     * `luany migrate`, and the second must see what the first one ran.
+     * (SQLite: one machine, and a write lock on the file.)
+     *
+     * @param \Closure(): int $work
+     */
+    private function locked(\Closure $work): int
+    {
+        $driver = $this->pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+        if (!in_array($driver, ['mysql', 'pgsql'], true)) {
+            return $work();
+        }
+
+        if ($driver === 'mysql') {
+            $name = "CONCAT('luany_migrate_', MD5(DATABASE()))";
+            if ((int) $this->pdo->query("SELECT GET_LOCK({$name}, 300)")->fetchColumn() !== 1) {
+                throw new \RuntimeException('Another process has been running migrations for 5 minutes. Nothing was changed.');
+            }
+            $release = "SELECT RELEASE_LOCK({$name})";
+        } else {
+            $key = "hashtext('luany_migrate_' || current_schema())";
+            $this->pdo->query("SELECT pg_advisory_lock({$key})")->fetchColumn();
+            $release = "SELECT pg_advisory_unlock({$key})";
+        }
+
+        try {
+            return $work();
+        } finally {
+            $this->pdo->query($release)->fetchColumn();
         }
     }
 }

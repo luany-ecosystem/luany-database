@@ -78,6 +78,9 @@ class Schema
      */
     public function createIfNotExists(string $table, \Closure $callback): void
     {
+        if ($this->hasTable($table)) {
+            return; // its indexes exist too, and have no portable IF NOT EXISTS
+        }
         $this->run($this->grammar->compileCreate($this->blueprint($table, $callback), true));
     }
 

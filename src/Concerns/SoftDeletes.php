@@ -2,6 +2,7 @@
 
 namespace Luany\Database\Concerns;
 
+use Luany\Database\ModelQuery;
 use Luany\Database\QueryBuilder;
 
 /**
@@ -30,6 +31,7 @@ use Luany\Database\QueryBuilder;
  *   $article->trashed()       → true if soft-deleted
  *   Article::withTrashed()    → returns all records, including soft-deleted
  *   Article::onlyTrashed()    → returns only soft-deleted records
+ *   Article::query()->withTrashed() / ->onlyTrashed() → the same as a query (filter, paginate, find)
  *
  * Overrides:
  *   newQuery() → automatically adds WHERE deleted_at IS NULL to every standard query
@@ -54,7 +56,7 @@ trait SoftDeletes
         $instance = new static();
         return (new QueryBuilder(static::getConnection()))
             ->table($instance->table)
-            ->whereNull($instance->deletedAtColumn);
+            ->scope(ModelQuery::SOFT_DELETES, static fn (QueryBuilder $q) => $q->whereNull($q->qualify($instance->deletedAtColumn)));
     }
 
     /**
@@ -88,8 +90,7 @@ trait SoftDeletes
             ->where($this->primaryKey, '=', $this->getAttribute($this->primaryKey))
             ->update([$this->deletedAtColumn => $timestamp]);
 
-        $this->setAttribute($this->deletedAtColumn, $timestamp);
-        $this->syncOriginal();
+        $this->markDeletedAt($timestamp);
         $this->fireModelEvent('deleted');
 
         return true;
@@ -128,11 +129,22 @@ trait SoftDeletes
             ->where($this->primaryKey, '=', $this->getAttribute($this->primaryKey))
             ->update([$this->deletedAtColumn => null]);
 
-        $this->setAttribute($this->deletedAtColumn, null);
-        $this->syncOriginal();
+        $this->markDeletedAt(null);
         $this->fireModelEvent('restored');
 
         return true;
+    }
+
+    /** Only this column is in the database now: other edits are still to be saved. */
+    private function markDeletedAt(?string $timestamp): void
+    {
+        $this->setAttribute($this->deletedAtColumn, $timestamp);
+        $this->original[$this->deletedAtColumn] = $this->attributes[$this->deletedAtColumn] ?? null;
+    }
+
+    public function getDeletedAtColumn(): string
+    {
+        return $this->deletedAtColumn;
     }
 
     /**

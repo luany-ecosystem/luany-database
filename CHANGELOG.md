@@ -6,6 +6,43 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+Fixes for the defects found by a full audit. Read "Changed" before updating.
+
+### Fixed
+- **`orWhere()` escaped the conditions the framework adds.** `where(a)->orWhere(b)` returned soft-deleted rows, `find($id)` could return another row, `whereHas()` / `withCount()` / constrained eager loading matched rows of other parents, and `chunkById()` never ended. The framework's conditions are now kept apart: `WHERE scope AND (your conditions)`.
+- **`limit(1)->delete()` emptied the table**, and `limit()->update()` changed every row: the limit was ignored. Both now throw a `LogicException`, as they already did for joins.
+- **Text changes that look like the same number were not saved**: `'01234'` → `'1234'`, `'1000'` → `'1e3'`, long account numbers. `save()` returned `true` and wrote nothing.
+- **`Post::query()->…->delete()` removed the rows** of a model with soft deletes. It sets `deleted_at` now; `forceDelete()` removes them.
+- Saving a soft-deleted model wrote nothing and returned `true`. Edits made before `restore()` or `delete()` were lost.
+- **SQLite: rebuilding a table inside a migration deleted its child rows** (`ON DELETE CASCADE`). Foreign keys are off during a migration, and references are checked before the commit.
+- PostgreSQL: `false` as a value failed (`invalid input syntax for type boolean`).
+- SQLite: fractional numbers in `whereRaw()` / `havingRaw()` were compared as text, with different results from MySQL and PostgreSQL.
+- `whereDoesntHave('posts.comments')` left out the rows with no posts at all.
+- `transaction()` opens the connection again when the server closed it while idle, as single queries already did.
+- "Ambiguous column `deleted_at`" with joins and `hasManyThrough()`. Rows of a soft-deleted intermediate model are no longer followed.
+- Default foreign keys: `movies` → `movie_id` (was `movy_id`), and `cookies`, `caches`, `sizes`, `viruses`, `aliases`, `leaves`…
+- Two `luany migrate` at the same time both ran the migration. The second waits for the first (MySQL, PostgreSQL).
+- `sync([1 => ['level' => 'boss']])` updates the columns of an id already attached. `attach()` is all or none, and accepts models.
+- `decimal:N` lost digits beyond 15. A `DateTime` in another time zone was stored without converting it.
+- `afterCommit()` callbacks of a rolled-back savepoint still ran; one that failed stopped the others.
+- `?page=99999999999999999999` gave a 500. `offset()` without `limit()` was a syntax error on MySQL and SQLite. `chunk()` ignored `limit()`. `count()` ignored `having()` without `groupBy()`. `select()` after `selectRaw()` failed. A `CROSS` join failed on PostgreSQL.
+- `clone $query` shared its conditions with the original. `firstWhere()` loaded every match. `isset($user->accessor)` was false.
+- `createIfNotExists()` with an index failed the second time. `migrate:fresh` failed with views or a table named `my-table`. Default index names over 64 characters are shortened. `json()` / `text()` columns accept `default()` on MySQL 8.0.13+.
+
+### Added
+- `QueryBuilder::scope(name, closure)` / `withoutScope(name)`: conditions an `orWhere()` cannot escape. `qualify(column)` gives `table.column` (or the alias).
+- `Post::query()->withTrashed()` / `->onlyTrashed()`: filter, paginate and find in the trash.
+- Models and `PaginationResult` are `JsonSerializable`: `Response::json(['user' => $user])` gives the same as `toArray()` (it gave `{}`).
+
+### Changed
+- `limit()`, `offset()`, `groupBy()` and `having()` before `update()` / `delete()` throw.
+- Saving or deleting a model selected without its primary key throws (it did nothing).
+- `sync()` also returns `updated`.
+- On SQLite, `ON DELETE` rules do not run inside a migration: one that leaves orphans fails and changes nothing.
+- An app that relied on a wrong default key such as `movy_id` must pass the key to the relation.
+
 ## [1.12.0] — 2026-12-27
 
 What a statement reads and writes, for luany/framework's automatic page cache.
