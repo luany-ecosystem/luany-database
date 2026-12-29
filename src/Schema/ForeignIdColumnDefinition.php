@@ -46,4 +46,11 @@ class ForeignIdColumnDefinition
         $this->column->default($value);
         return $this;
     }
+
+    /** Change the column that exists; its foreign key stays. */
+    public function change(): static
+    {
+        $this->column->change();
+        return $this;
+    }
 }

@@ -85,7 +85,7 @@ class Schema
     }
 
     /**
-     * Alter an existing table (add / drop / rename columns, indexes, foreign keys).
+     * Alter an existing table (add / change / drop / rename columns, indexes, foreign keys).
      *
      * @param \Closure(Blueprint): mixed $callback
      */
@@ -151,7 +151,15 @@ class Schema
     public function toSql(string $table, \Closure $callback, bool $alter = false): array
     {
         $blueprint = $this->blueprint($table, $callback);
-        return $alter ? $this->grammar->compileAlter($blueprint) : $this->grammar->compileCreate($blueprint);
+        if (!$alter) {
+            return $this->grammar->compileCreate($blueprint);
+        }
+
+        $sql = [];
+        foreach ($this->grammar->compileAlter($blueprint) as $step) {
+            array_push($sql, ...($step instanceof TableRebuild ? $step->statements() : [$step]));
+        }
+        return $sql;
     }
 
     /** Extension point: the table definition passed to create() / table(). */
@@ -171,13 +179,17 @@ class Schema
     }
 
     /**
-     * @param list<string> $statements
+     * @param list<string|TableRebuild> $statements
      */
     private function run(array $statements): void
     {
         foreach ($statements as $sql) {
             try {
-                $this->pdo->exec($sql);
+                if ($sql instanceof TableRebuild) {
+                    $sql->run();
+                } else {
+                    $this->pdo->exec($sql);
+                }
             } catch (\Throwable $e) {
                 $this->grammar->failed();
                 throw $e;
