@@ -6,7 +6,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.15.0] — 2026-12-29
 
 ### Added
 - **Row locks:** `lockForUpdate()` and `sharedLock()`, on MySQL and PostgreSQL. They throw a `LogicException` outside a transaction, where they would do nothing. SQLite has no row locks and ignores them.
