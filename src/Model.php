@@ -487,6 +487,48 @@ abstract class Model implements \JsonSerializable
     }
 
     /**
+     * Add to a column in the database, so simultaneous requests do not lose
+     * each other's changes, and read the new value into the model. Sets
+     * updated_at; does not fire events or save other changes.
+     *
+     * @return bool false when the row no longer exists
+     */
+    public function increment(string $column, int|float|string $amount = 1): bool
+    {
+        return $this->addTo('increment', $column, $amount);
+    }
+
+    /** See increment(). To refuse a value below zero, use a condition: QueryBuilder::decrement(). */
+    public function decrement(string $column, int|float|string $amount = 1): bool
+    {
+        return $this->addTo('decrement', $column, $amount);
+    }
+
+    private function addTo(string $method, string $column, int|float|string $amount): bool
+    {
+        if (!$this->exists) {
+            throw new \LogicException("Cannot {$method}() a " . static::class . ' that is not saved.');
+        }
+        $key = $this->original[$this->primaryKey] ?? $this->getKey();
+        $this->requireKey($key, $method);
+
+        $times = $this->applyUpdateTimestamps([$column => null]);
+        unset($times[$column]);
+        $row = fn (): QueryBuilder => static::newQuery()->where($this->primaryKey, '=', $key);
+        $row()->{$method}($column, $amount, $times);
+
+        $fresh = $row()->select($column, ...array_keys($times))->first();
+        if ($fresh === null) {
+            return false;
+        }
+        foreach ($fresh as $name => $value) {
+            $this->attributes[$name] = $this->original[$name] = $value;
+        }
+
+        return true;
+    }
+
+    /**
      * Reload attributes from the database (discarding unsaved changes and
      * cached relations). Returns false when the row no longer exists.
      */

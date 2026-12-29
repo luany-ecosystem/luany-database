@@ -14,6 +14,7 @@ use Luany\Database\Casts\CastsAttributes;
  *       'meta'         => 'array',        // JSON column ↔ PHP array
  *       'published_at' => 'datetime',     // DateTimeImmutable
  *       'birthday'     => 'date',
+ *       'status'       => Status::class,    // a backed enum
  *       'amount'       => MoneyCast::class, // implements CastsAttributes
  *   ];
  *
@@ -39,6 +40,9 @@ trait HasCasts
 
     /** @var array<class-string, CastsAttributes> */
     private static array $castInstances = [];
+
+    /** @var array<string, class-string<\BackedEnum>|null> */
+    private static array $enumCasts = [];
 
     public function hasCast(string $key): bool
     {
@@ -72,6 +76,10 @@ trait HasCasts
 
         if ($cast === null) {
             return $value;
+        }
+
+        if ($enum = $this->enumCast($cast)) {
+            return $this->toEnum($enum, $key, $value, \UnexpectedValueException::class);
         }
 
         if ($custom = $this->customCast($cast)) {
@@ -108,6 +116,10 @@ trait HasCasts
             return $value;
         }
 
+        if ($enum = $this->enumCast($cast)) {
+            return $this->toEnum($enum, $key, $value, \InvalidArgumentException::class)?->value;
+        }
+
         if ($custom = $this->customCast($cast)) {
             return $custom->set($this, $key, $value, $this->attributes);
         }
@@ -141,10 +153,14 @@ trait HasCasts
     }
 
     /**
-     * Serialise an already-cast value (dates as strings, JsonSerializable).
+     * Serialise an already-cast value (dates as strings, enums as their value, JsonSerializable).
      */
     protected function serializeValue(string $key, mixed $value): mixed
     {
+        if ($value instanceof \BackedEnum) {
+            return $value->value;
+        }
+
         if ($value instanceof \DateTimeInterface) {
             [$type] = $this->parseCast($this->casts[$key] ?? '');
             return $value->format(in_array($type, ['date', 'immutable_date'], true) ? 'Y-m-d' : $this->dateFormat);
@@ -164,6 +180,47 @@ trait HasCasts
     {
         $parts = explode(':', strtolower($cast), 2);
         return [$parts[0], $parts[1] ?? null];
+    }
+
+    /** @return class-string<\BackedEnum>|null */
+    private function enumCast(string $cast): ?string
+    {
+        if (!array_key_exists($cast, self::$enumCasts)) {
+            $isEnum = !in_array($this->parseCast($cast)[0], self::BUILTIN_CASTS, true) && enum_exists($cast);
+            if ($isEnum && !is_subclass_of($cast, \BackedEnum::class)) {
+                throw new \InvalidArgumentException("Enum [{$cast}] cannot be a cast: its cases have no value. Declare it as `enum …: string` or `: int`.");
+            }
+            self::$enumCasts[$cast] = $isEnum ? $cast : null;
+        }
+
+        return self::$enumCasts[$cast];
+    }
+
+    /**
+     * @param class-string<\BackedEnum> $enum
+     * @param class-string<\Throwable>  $error
+     */
+    private function toEnum(string $enum, string $key, mixed $value, string $error): ?\BackedEnum
+    {
+        if ($value === null || $value instanceof $enum) {
+            return $value;
+        }
+
+        // tryFrom() takes an int for `enum: int`, and forms and some drivers give '1'.
+        $isInt = is_int($enum::cases()[0]->value ?? null);
+        $case  = match (true) {
+            $isInt  => is_int($value) || (is_string($value) && preg_match('/^-?\d+$/D', $value) === 1) ? $enum::tryFrom((int) $value) : null,
+            default => is_string($value) || is_int($value) ? $enum::tryFrom((string) $value) : null,
+        };
+
+        return $case ?? throw new $error(sprintf(
+            'Attribute [%s] on %s: %s is not a value of %s. Values: %s.',
+            $key,
+            static::class,
+            is_scalar($value) ? var_export($value, true) : get_debug_type($value),
+            $enum,
+            implode(', ', array_map(static fn (\BackedEnum $c) => (string) $c->value, $enum::cases()))
+        ));
     }
 
     private function customCast(string $cast): ?CastsAttributes

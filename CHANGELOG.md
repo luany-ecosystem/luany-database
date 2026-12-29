@@ -6,6 +6,15 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Row locks:** `lockForUpdate()` and `sharedLock()`, on MySQL and PostgreSQL. They throw a `LogicException` outside a transaction, where they would do nothing. SQLite has no row locks and ignores them.
+- **`increment()` and `decrement()`** change a number in the database, so simultaneous requests do not lose each other's changes. On a query they return the rows changed: `->where('stock', '>=', 2)->decrement('stock', 2) === 1`. On a model they read the new value and set `updated_at`, without events.
+- `whereBetween()`, `whereNotBetween()`, `orWhereIn()`, `orWhereNotIn()`, `orWhereBetween()`, `orWhereNotBetween()`.
+- **`when($value, $callback)`** applies a condition only when the value is present, such as a search filter. `0` and `'0'` are values; `null`, `''`, `false` and `[]` are not.
+- **Enum casts:** `'status' => Status::class` with a backed enum. A value the enum does not have throws, with the list of its values. Enums can also be used as values in queries.
+
 ## [1.14.0] — 2026-12-29
 
 ### Added
