@@ -6,7 +6,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.16.0] — 2026-12-29
 
 ### Added
 - **`change()`** changes the type, `NULL` or default of an existing column in `Schema::table()`, on SQLite, MySQL and PostgreSQL: `$table->text('title')->nullable()->change()`. The new definition replaces the old one, so repeat the modifiers you want to keep. Indexes and foreign keys stay. Auto-increment columns and primary keys cannot be changed.
