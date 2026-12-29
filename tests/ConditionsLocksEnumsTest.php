@@ -126,6 +126,9 @@ class ConditionsLocksEnumsTest extends BaseTestCase
         $this->table()->where('id', '=', 1)->decrement('price', 0.75);
         $this->assertEquals(1, $this->table()->where('id', '=', 1)->first()['price']);
         $this->table()->where('id', '=', 1)->increment('price', 1.0E-5);
+        $this->table()->where('id', '=', 4)->update(['price' => 0]);
+        $this->table()->where('id', '=', 4)->increment('price', 1234567890123.45);
+        $this->assertSame(1234567890123.45, $this->table()->where('id', '=', 4)->first()['price']);
         $this->assertEqualsWithDelta(1.00001, $this->table()->where('id', '=', 1)->first()['price'], 1e-9);
     }
 

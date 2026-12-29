@@ -1288,9 +1288,11 @@ class QueryBuilder
             $bindings[] = $amount;
         } else {
             // Written in the SQL: PDO sends it as text, which MySQL turns into a float.
-            $value = is_float($amount) && is_finite($amount) && preg_match('/E/i', (string) $amount) === 1
-                ? sprintf('%.17F', $amount)
-                : (string) $amount;
+            // var_export() keeps every digit of a float; a cast to string keeps 14.
+            $value = is_float($amount) ? var_export($amount, true) : $amount;
+            if (is_float($amount) && is_finite($amount) && str_contains($value, 'E')) {
+                $value = sprintf('%.17F', $amount);
+            }
             if (preg_match('/^-?\d+(\.\d+)?$/D', $value) !== 1) {
                 throw new \InvalidArgumentException("The amount to add to [{$column}] is not a number: {$value}");
             }
