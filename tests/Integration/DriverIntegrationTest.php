@@ -495,4 +495,62 @@ class DriverIntegrationTest extends TestCase
             $this->assertSame("row {$id}", $numbers[$id]->same->name);
         }
     }
+
+    // ── 1.15: locks and atomic changes ──────────────────────────────────────
+
+    private function secondConnection(): Connection
+    {
+        $other = Connection::make(['driver' => $this->driver, 'host' => getenv('LUANY_DB_HOST') ?: '127.0.0.1', 'port' => getenv('LUANY_DB_PORT'),
+            'database' => getenv('LUANY_DB_NAME') ?: 'luany', 'username' => getenv('LUANY_DB_USER') ?: 'luany', 'password' => getenv('LUANY_DB_PASS') ?: 'secret']);
+        $other->getPdo()->exec($this->driver === 'pgsql' ? "SET lock_timeout = '300ms'" : 'SET SESSION innodb_lock_wait_timeout = 1');
+
+        return $other;
+    }
+
+    public function test_row_locks_hold_until_the_transaction_ends(): void
+    {
+        $this->numbers(10);
+        $other = $this->secondConnection();
+        $row   = fn (Connection $c, int $id = 1) => (new QueryBuilder($c))->table('lu_numbers')->where('id', '=', $id);
+        $waits = function (\Closure $work) use ($other): bool {
+            try {
+                $other->transaction($work);
+                return false;
+            } catch (\PDOException) {
+                return true; // lock timeout
+            }
+        };
+
+        $this->conn->transaction(function () use ($row, $other, $waits) {
+            $this->assertSame('row 1', $row($this->conn)->lockForUpdate()->first()['name']);
+            $this->assertTrue($waits(fn () => $row($other)->lockForUpdate()->first()));
+            $this->assertTrue($waits(fn () => $row($other)->update(['name' => 'x'])));
+            $this->assertFalse($waits(fn () => $row($other, 2)->lockForUpdate()->first()));
+            $this->assertSame('row 1', $row($other)->first()['name']); // a plain read does not wait
+        });
+        $this->conn->transaction(function () use ($row, $other, $waits) {
+            $row($this->conn)->sharedLock()->first();
+            $this->assertFalse($waits(fn () => $row($other)->sharedLock()->first()));
+            $this->assertTrue($waits(fn () => $row($other)->update(['name' => 'x'])));
+        });
+        $this->assertFalse($waits(fn () => $row($other)->lockForUpdate()->first()));
+        $this->assertSame(1, $this->conn->transaction(fn () => $row($this->conn)->lockForUpdate()->paginate(5, 1)->total));
+    }
+
+    public function test_increment_keeps_every_digit(): void
+    {
+        $pdo = $this->conn->getPdo();
+        $pdo->exec('DROP TABLE IF EXISTS lu_numbers');
+        $pdo->exec('CREATE TABLE lu_numbers (id INT PRIMARY KEY, stock INT NOT NULL, money DECIMAL(30, 4) NOT NULL)');
+        $pdo->exec("INSERT INTO lu_numbers VALUES (1, 5, 12345678901234567890.1234)");
+        $row = fn () => (new QueryBuilder($this->conn))->table('lu_numbers')->where('id', '=', 1);
+
+        $this->assertSame(1, $row()->increment('money', '0.0001'));
+        $this->assertSame('12345678901234567890.1235', $row()->first()['money']);
+        $this->assertSame(1, $row()->decrement('stock', 2));
+        $this->assertSame(1, $row()->where('stock', '>=', 3)->decrement('stock', 3));
+        $this->assertSame(0, $row()->where('stock', '>=', 1)->decrement('stock'));
+        $this->assertSame(0, $row()->first()['stock']);
+        $this->assertCount(1, $row()->whereBetween('money', [1, '99999999999999999999.5'])->get());
+    }
 }

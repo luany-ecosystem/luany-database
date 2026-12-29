@@ -228,6 +228,12 @@ class Connection
     /** @param array<int|string, mixed> $bindings */
     public function execute(string $sql, array $bindings = []): \PDOStatement
     {
+        foreach ($bindings as $key => $value) {
+            if ($value instanceof \BackedEnum) {
+                $bindings[$key] = $value->value;
+            }
+        }
+
         if ($this->observer === null) {
             return $this->executeUnobserved($sql, $bindings);
         }

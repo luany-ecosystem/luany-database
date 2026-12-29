@@ -53,6 +53,9 @@ class QueryBuilder
     private ?int $limitVal   = null;
     private ?int $offsetVal  = null;
 
+    /** 'update' or 'share' */
+    private ?string $lock = null;
+
     public function __construct(Connection $connection)
     {
         $this->connection = $connection;
@@ -406,6 +409,91 @@ class QueryBuilder
         return $this->addWhereIn('AND', $column, $values, true);
     }
 
+    /** @param array<int|string, mixed> $values */
+    public function orWhereIn(string $column, array $values): static
+    {
+        return $this->addWhereIn('OR', $column, $values, false);
+    }
+
+    /** @param array<int|string, mixed> $values */
+    public function orWhereNotIn(string $column, array $values): static
+    {
+        return $this->addWhereIn('OR', $column, $values, true);
+    }
+
+    /**
+     * Both ends are included: whereBetween('price', [10, 20]).
+     *
+     * @param array<int|string, mixed> $range the lower and the upper value
+     */
+    public function whereBetween(string $column, array $range): static
+    {
+        return $this->addBetween('AND', $column, $range, false);
+    }
+
+    /** @param array<int|string, mixed> $range */
+    public function orWhereBetween(string $column, array $range): static
+    {
+        return $this->addBetween('OR', $column, $range, false);
+    }
+
+    /** @param array<int|string, mixed> $range */
+    public function whereNotBetween(string $column, array $range): static
+    {
+        return $this->addBetween('AND', $column, $range, true);
+    }
+
+    /** @param array<int|string, mixed> $range */
+    public function orWhereNotBetween(string $column, array $range): static
+    {
+        return $this->addBetween('OR', $column, $range, true);
+    }
+
+    /**
+     * Apply $callback only when $value is present, such as a search filter:
+     *
+     *   ->when($request->query('city'), fn ($q, $city) => $q->where('city', $city))
+     *
+     * null, false, '' and [] are absent. 0 and '0' are values.
+     *
+     * @param callable(static, mixed): mixed      $callback
+     * @param (callable(static, mixed): mixed)|null $default when it is absent
+     */
+    public function when(mixed $value, callable $callback, ?callable $default = null): static
+    {
+        if (self::isPresent($value)) {
+            $callback($this, $value);
+        } elseif ($default !== null) {
+            $default($this, $value);
+        }
+
+        return $this;
+    }
+
+    /** @internal */
+    public static function isPresent(mixed $value): bool
+    {
+        return !in_array($value, [null, false, '', []], true);
+    }
+
+    /**
+     * Lock the rows read until the transaction ends: nobody else changes them,
+     * nor locks them, before. Needs an open transaction. SQLite has no row
+     * locks: it lets one connection write at a time and refuses the other.
+     */
+    public function lockForUpdate(): static
+    {
+        $this->lock = 'update';
+        return $this;
+    }
+
+    /** Like lockForUpdate(), but others can still take a shared lock and read. */
+    public function sharedLock(): static
+    {
+        $this->lock = 'share';
+        return $this;
+    }
+
     /**
      * Add a WHERE NULL clause.
      */
@@ -751,6 +839,33 @@ class QueryBuilder
     }
 
     /**
+     * Add to a column in the database, so simultaneous requests do not lose
+     * each other's changes. NULL stays NULL.
+     *
+     * @param int|float|string     $amount a string ('0.10') keeps every digit of a DECIMAL
+     * @param array<string, mixed> $extra  other columns to set in the same statement
+     * @return int rows changed
+     */
+    public function increment(string $column, int|float|string $amount = 1, array $extra = []): int
+    {
+        return $this->addTo($column, '+', $amount, $extra);
+    }
+
+    /**
+     * Subtract from a column in the database. With a condition, stock never
+     * goes below zero:
+     *
+     *   $sold = $query->where('id', '=', 7)->where('stock', '>=', 2)->decrement('stock', 2) === 1;
+     *
+     * @param array<string, mixed> $extra
+     * @return int rows changed
+     */
+    public function decrement(string $column, int|float|string $amount = 1, array $extra = []): int
+    {
+        return $this->addTo($column, '-', $amount, $extra);
+    }
+
+    /**
      * Delete matching rows. Returns number of affected rows.
      */
     public function delete(): int
@@ -953,6 +1068,13 @@ class QueryBuilder
         if ($offset !== null) {
             $sql .= " OFFSET {$offset}";
         }
+        if ($withOrder && $this->lock !== null) {
+            $sql .= match ($this->grammar->getDriver()) {
+                'mysql' => $this->lock === 'update' ? ' FOR UPDATE' : ' LOCK IN SHARE MODE',
+                'pgsql' => $this->lock === 'update' ? ' FOR UPDATE' : ' FOR SHARE',
+                default => '',
+            };
+        }
 
         return $sql;
     }
@@ -1141,6 +1263,52 @@ class QueryBuilder
         return $this;
     }
 
+    /** @param array<int|string, mixed> $range */
+    private function addBetween(string $boolean, string $column, array $range, bool $not): static
+    {
+        $range = array_values($range);
+        if (count($range) !== 2 || $range[0] === null || $range[1] === null) {
+            throw new \InvalidArgumentException("whereBetween() on [{$column}] needs two values, the lower and the upper one.");
+        }
+        $this->wheres[] = [$boolean, $this->grammar->wrap($column) . ($not ? ' NOT' : '') . ' BETWEEN ? AND ?'];
+        array_push($this->bindings, ...$range);
+        return $this;
+    }
+
+    /** @param array<string, mixed> $extra */
+    private function addTo(string $column, string $sign, int|float|string $amount, array $extra): int
+    {
+        $this->requireTable();
+        $this->assertPlainTable($sign === '+' ? 'increment' : 'decrement');
+
+        $wrapped  = $this->grammar->wrap($column);
+        $bindings = [];
+        if (is_int($amount)) {
+            $value      = '?';
+            $bindings[] = $amount;
+        } else {
+            // Written in the SQL: PDO sends it as text, which MySQL turns into a float.
+            // var_export() keeps every digit of a float; a cast to string keeps 14.
+            $value = is_float($amount) ? var_export($amount, true) : $amount;
+            if (is_float($amount) && is_finite($amount) && str_contains($value, 'E')) {
+                $value = sprintf('%.17F', $amount);
+            }
+            if (preg_match('/^-?\d+(\.\d+)?$/D', $value) !== 1) {
+                throw new \InvalidArgumentException("The amount to add to [{$column}] is not a number: {$value}");
+            }
+        }
+
+        $sets = ["{$wrapped} = {$wrapped} {$sign} {$value}"];
+        foreach ($extra as $name => $new) {
+            $sets[]     = $this->grammar->wrap((string) $name) . ' = ?';
+            $bindings[] = $new;
+        }
+
+        $sql = "UPDATE {$this->table} SET " . implode(', ', $sets) . $this->compileWheres();
+
+        return $this->connection->execute($sql, array_merge($bindings, $this->whereBindings()))->rowCount();
+    }
+
     /** @param array<int, mixed> $values */
     private function addWhereIn(string $boolean, string $column, array $values, bool $not): static
     {
@@ -1162,6 +1330,10 @@ class QueryBuilder
     /** @return array<int|string, mixed> */
     private function selectQueryBindings(): array
     {
+        if ($this->lock !== null && !$this->connection->inTransaction()) {
+            throw new \LogicException('lockForUpdate() and sharedLock() need a transaction: without one the lock ends with the query.');
+        }
+
         return $this->allBindings();
     }
 

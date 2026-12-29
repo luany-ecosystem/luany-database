@@ -259,6 +259,24 @@ class ModelQuery
     }
 
     /**
+     * See QueryBuilder::when(). The callback receives this query, so it can
+     * use the scopes of the model.
+     *
+     * @param callable(static, mixed): mixed        $callback
+     * @param (callable(static, mixed): mixed)|null $default
+     */
+    public function when(mixed $value, callable $callback, ?callable $default = null): static
+    {
+        if (QueryBuilder::isPresent($value)) {
+            $callback($this, $value);
+        } elseif ($default !== null) {
+            $default($this, $value);
+        }
+
+        return $this;
+    }
+
+    /**
      * @internal Correlate subqueries with an alias instead of the table name.
      */
     public function setTableReference(string $reference): static
