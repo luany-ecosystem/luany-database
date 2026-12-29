@@ -6,7 +6,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.14.0] — 2026-12-29
 
 ### Added
 - **`cursor(stream: true)`** reads the rows as MySQL or PostgreSQL send them, instead of holding the whole result in memory. It uses a second connection while the loop runs, so the loop can run other queries, and it is not available inside a transaction. `cursor()` works as before.
