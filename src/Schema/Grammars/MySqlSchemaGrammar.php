@@ -93,7 +93,7 @@ final class MySqlSchemaGrammar extends SchemaGrammar
         $extra = $this->pdo->prepare('SELECT EXTRA FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?');
 
         return array_map(function (ColumnDefinition $column) use ($blueprint, $extra) {
-            $extra->execute([$blueprint->table, $column->name]);
+            $extra->execute([$blueprint->table, $this->currentName($blueprint, $column->name)]);
             $this->refuseAutoIncrement($column, str_contains((string) $extra->fetchColumn(), 'auto_increment'));
 
             return 'ALTER TABLE ' . $this->table($blueprint->table) . ' MODIFY COLUMN ' . $this->column($column);

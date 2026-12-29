@@ -223,4 +223,25 @@ final class ChangeColumnsTest extends BaseTestCase
             rmdir($dir);
         }
     }
+
+    public function test_checks_written_by_hand_are_not_lost(): void
+    {
+        $numbers = implode(', ', range(1, 20000));
+        $this->pdo->exec("CREATE TABLE checks (n INT CHECK (n NOT IN ({$numbers})), s TEXT DEFAULT '" . str_repeat('a(', 20000) . "' CHECK (s IN ('a') OR length(s) > 5), e TEXT CHECK ( e IN ('x', 'y)') ))");
+        $this->schema->table('checks', function (Blueprint $t) {
+            $t->bigInteger('n')->change();
+            $t->string('s')->nullable()->change();
+            $t->enum('e', ['z'])->change();
+        });
+        $this->pdo->exec("INSERT INTO checks VALUES (20001, 'a', 'z')");
+
+        foreach (["(5, 'a', 'z')", "(20001, 'b', 'z')", "(20001, 'a', 'x')"] as $row) {
+            try {
+                $this->pdo->exec("INSERT INTO checks VALUES {$row}");
+                $this->fail($row);
+            } catch (\PDOException $e) {
+                $this->assertStringContainsString('CHECK', $e->getMessage());
+            }
+        }
+    }
 }

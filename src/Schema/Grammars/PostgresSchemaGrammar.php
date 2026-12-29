@@ -62,7 +62,7 @@ final class PostgresSchemaGrammar extends SchemaGrammar
     protected function compileChange(Blueprint $blueprint, array $columns): array
     {
         return array_map(function (ColumnDefinition $column) use ($blueprint) {
-            $current = $this->currentColumn($blueprint->table, $column->name);
+            $current = $this->currentColumn($blueprint->table, $this->currentName($blueprint, $column->name));
             $this->refuseAutoIncrement($column, $current['auto']);
 
             $name  = $this->grammar->wrap($column->name);

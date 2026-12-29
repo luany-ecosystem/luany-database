@@ -19,10 +19,10 @@ final class TableRebuild
     private const SAVEPOINT = 'luany_rebuild';
 
     /** One token: a string, a quoted name, a comment, a bracket, a comma or other text. */
-    private const TOKEN = '~\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/|[(),]|[^\'"`\[\-/(),]+|.~s';
+    private const TOKEN = '~\'(?:[^\']++|\'\')*+\'|"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`|\[[^\]]*+\]|--[^\n]*+|/\*.*?\*/|[(),]|[^\'"`\[\-/(),]++|.~s';
 
     /** A balanced (…), strings included. */
-    private const GROUP = '(\((?:[^()\'"]|\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*"|(?1))*\))';
+    private const GROUP = '(\((?:[^()\'"]++|\'(?:[^\']++|\'\')*+\'|"(?:[^"]++|"")*+"|(?1))*+\))';
 
     /**
      * @param array<string, string> $columns column => its new definition
@@ -162,7 +162,11 @@ final class TableRebuild
      */
     private function kept(string $column, string $part): string
     {
-        $words = (string) preg_replace(['~\'(?:[^\']|\'\')*\'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]~', '~' . self::GROUP . '~'], ' ', $part);
+        $words = preg_replace(['~\'(?:[^\']++|\'\')*+\'|"(?:[^"]++|"")*+"|`[^`]*+`|\[[^\]]*+\]~', '~' . self::GROUP . '~'], ' ', $part);
+        $found = preg_match_all('~\bCHECK\s*' . self::GROUP . '~i', $part, $checks);
+        if ($words === null || $found === false) {
+            throw new \RuntimeException("The definition of [{$column}] in [{$this->table}] could not be read: " . preg_last_error_msg() . '. Nothing was changed.');
+        }
         if (preg_match('/\b(PRIMARY\s+KEY|REFERENCES|GENERATED|AS)\b/i', $words, $m) === 1) {
             throw new \LogicException("The column [{$column}] of [{$this->table}] cannot be changed: it is defined with " . strtoupper($m[1]) . '. Recreate the table instead.');
         }
@@ -171,9 +175,8 @@ final class TableRebuild
         if (preg_match('/\bCOLLATE\s+(\w+)/i', $words, $m) === 1) {
             $kept .= " COLLATE {$m[1]}";
         }
-        preg_match_all('~\bCHECK\s*' . self::GROUP . '~i', $part, $checks);
         foreach ($checks[1] as $check) {
-            if (preg_match('~^\(\s*["`\[]?' . preg_quote($column, '~') . '["`\]]?\s+IN\s*\(~i', $check) !== 1) {
+            if (preg_match('~^\(\s*["`\[]?' . preg_quote($column, '~') . '["`\]]?\s+IN\s*' . self::GROUP . '\s*\)$~i', $check) !== 1) {
                 $kept .= " CHECK {$check}";
             }
         }
@@ -186,7 +189,9 @@ final class TableRebuild
      */
     private static function split(string $sql): array
     {
-        preg_match_all(self::TOKEN, $sql, $tokens);
+        if (preg_match_all(self::TOKEN, $sql, $tokens) === false) {
+            throw new \RuntimeException('The definition of the table could not be read: ' . preg_last_error_msg() . '.');
+        }
         $parts = [];
         $part  = '';
         $depth = 0;

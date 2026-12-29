@@ -604,4 +604,43 @@ class DriverIntegrationTest extends TestCase
             $schema->dropIfExists('lu_changes');
         }
     }
+
+    public function test_a_column_can_be_renamed_and_changed_in_one_call(): void
+    {
+        $schema = \Luany\Database\Schema\Schema::for($this->conn);
+        $schema->dropIfExists('lu_changes');
+        $schema->create('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+            $t->id();
+            $t->enum('status', ['a', 'b'])->default('a');
+            $t->boolean('active')->default(true);
+        });
+        $pdo = $this->conn->getPdo();
+        $pdo->exec("INSERT INTO lu_changes (status) VALUES ('b')");
+
+        try {
+            try {
+                $schema->table('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+                    $t->renameColumn('id', 'temporary');
+                    $t->renameColumn('temporary', 'num');
+                    $t->bigInteger('num')->change();
+                });
+                $this->fail('the auto-increment would be lost');
+            } catch (\LogicException $e) {
+                $this->assertStringContainsString('auto-increment', $e->getMessage());
+            }
+            $this->assertSame(['id', 'status', 'active'], $schema->getColumnListing('lu_changes'), 'nothing was renamed');
+
+            $schema->table('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+                $t->renameColumn('status', 'state');
+                $t->renameColumn('active', 'level');
+                $t->enum('state', ['a', 'b', 'c'])->change();
+                $t->tinyInteger('level')->change();
+            });
+            $pdo->exec("INSERT INTO lu_changes (state, level) VALUES ('c', 7)");
+            $rows = array_map(fn (array $r) => [(int) $r[0], $r[1], (int) $r[2]], $pdo->query('SELECT id, state, level FROM lu_changes ORDER BY id')->fetchAll(\PDO::FETCH_NUM));
+            $this->assertSame([[1, 'b', 1], [2, 'c', 7]], $rows);
+        } finally {
+            $schema->dropIfExists('lu_changes');
+        }
+    }
 }

@@ -196,6 +196,21 @@ abstract class SchemaGrammar
         return $sql . $this->checkConstraint($column);
     }
 
+    /**
+     * The name the column has in the database now: the statements are built
+     * before a renameColumn() of the same blueprint runs.
+     */
+    protected function currentName(Blueprint $blueprint, string $column): string
+    {
+        foreach (array_reverse($blueprint->getCommands()) as $command) {
+            if ($command[0] === 'renameColumn' && strcasecmp((string) ($command[2] ?? ''), $column) === 0) {
+                $column = (string) $command[1];
+            }
+        }
+
+        return $column;
+    }
+
     protected function refuseAutoIncrement(ColumnDefinition $column, bool $autoIncrement): void
     {
         if ($autoIncrement) {
