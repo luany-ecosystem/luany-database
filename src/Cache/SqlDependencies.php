@@ -60,6 +60,9 @@ final class SqlDependencies
     /** @param array<int|string, mixed> $bindings */
     public static function analyse(string $sql, array $bindings = []): Dependencies
     {
+        // cursor(stream: true) on PostgreSQL: what it reads is in the SELECT.
+        $sql = (string) preg_replace('/^DECLARE \w+ NO SCROLL CURSOR FOR (?=SELECT\b)/', '', $sql);
+
         $shape = self::$memo[$sql] ??= self::shape($sql);
         if (count(self::$memo) > self::MEMO_SIZE) {
             self::$memo = [$sql => $shape];

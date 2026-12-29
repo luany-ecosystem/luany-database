@@ -79,13 +79,13 @@ abstract class MorphOneOrMany extends Relation
     protected function loadGrouped(array $models): array
     {
         $values = array_values(array_unique(array_filter(
-            array_map(fn (Model $m) => $m->getAttribute($this->localKey), $models),
+            array_map(fn (Model $m) => $m->relationKey($this->localKey), $models),
             fn ($v) => $v !== null,
         )));
 
         $grouped = [];
         if ($values !== []) {
-            foreach ($this->keyed($this->query(), $this->idColumn, $values)->get() as $row) {
+            foreach ($this->rowsFor($this->query()->selectKey($this->idColumn), $this->idColumn, $values) as $row) {
                 $grouped[(string) $row[$this->idColumn]][] = ($this->relatedClass)::hydrateFromRow($row);
             }
         }

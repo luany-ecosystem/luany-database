@@ -176,7 +176,12 @@ class Schema
     private function run(array $statements): void
     {
         foreach ($statements as $sql) {
-            $this->pdo->exec($sql);
+            try {
+                $this->pdo->exec($sql);
+            } catch (\Throwable $e) {
+                $this->grammar->failed();
+                throw $e;
+            }
         }
     }
 

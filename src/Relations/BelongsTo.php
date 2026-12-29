@@ -69,7 +69,7 @@ class BelongsTo extends Relation
     {
         // Collect all unique, non-null FK values from the child models
         $foreignValues = array_values(array_unique(array_filter(
-            array_map(fn(Model $m) => $m->getAttribute($this->foreignKey), $models),
+            array_map(fn(Model $m) => $m->relationKey($this->foreignKey), $models),
             fn($v) => $v !== null,
         )));
 
@@ -78,8 +78,7 @@ class BelongsTo extends Relation
         $keyed = [];
 
         if (!empty($foreignValues)) {
-            $rows = $this->keyed($this->newRelatedQuery($this->relatedClass), $this->ownerKey, $foreignValues)
-                ->get();
+            $rows = $this->rowsFor($this->newRelatedQuery($this->relatedClass)->selectKey($this->ownerKey), $this->ownerKey, $foreignValues);
 
             foreach ($rows as $row) {
                 $ownerVal         = $row[$this->ownerKey];

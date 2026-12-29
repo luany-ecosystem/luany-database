@@ -74,15 +74,14 @@ class BelongsToMany extends Relation
     public function batchLoad(array $models, string $relationName): void
     {
         $parentValues = array_values(array_unique(array_filter(
-            array_map(fn (Model $m) => $m->getAttribute($this->parentKey), $models),
+            array_map(fn (Model $m) => $m->relationKey($this->parentKey), $models),
             fn ($v) => $v !== null,
         )));
 
         $grouped = [];
 
         if ($parentValues !== []) {
-            $rows = $this->keyed($this->baseQuery(), "{$this->pivotTable}.{$this->foreignPivotKey}", $parentValues)
-                ->get();
+            $rows = $this->rowsFor($this->baseQuery(), "{$this->pivotTable}.{$this->foreignPivotKey}", $parentValues);
 
             foreach ($rows as $row) {
                 $grouped[(string) $row[$this->pivotAlias($this->foreignPivotKey)]][] = $this->hydrate($row);

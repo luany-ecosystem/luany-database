@@ -118,6 +118,9 @@ abstract class Model implements \JsonSerializable
     /** Whether this instance exists in the database */
     protected bool  $exists     = false;
 
+    /** Read from the database: a column it does not have was not selected. */
+    private bool $fromRow = false;
+
     /** Relations to eager-load on the next query */
     /** @var array<string, mixed> */
     protected static array $eagerLoad = [];
@@ -621,7 +624,7 @@ abstract class Model implements \JsonSerializable
             $related,
             $foreignKey,
             $localKey,
-            $this->getAttribute($localKey),
+            $this->relationKey($localKey),
         );
     }
 
@@ -642,7 +645,7 @@ abstract class Model implements \JsonSerializable
             $related,
             $foreignKey,
             $localKey,
-            $this->getAttribute($localKey),
+            $this->relationKey($localKey),
         );
     }
 
@@ -665,7 +668,7 @@ abstract class Model implements \JsonSerializable
             $related,
             $foreignKey,
             $ownerKey,
-            $this->getAttribute($foreignKey),
+            $this->relationKey($foreignKey),
         );
     }
 
@@ -709,7 +712,7 @@ abstract class Model implements \JsonSerializable
             $relatedPivotKey ?? "{$other}_id",
             $parentKey,
             $relatedKey ?? $relatedInstance->primaryKey,
-            $this->getAttribute($parentKey),
+            $this->relationKey($parentKey),
         );
     }
 
@@ -746,7 +749,7 @@ abstract class Model implements \JsonSerializable
             $secondKey ?? static::singularize($throughInstance->table) . '_id',
             $localKey,
             $secondLocalKey ?? $throughInstance->primaryKey,
-            $this->getAttribute($localKey),
+            $this->relationKey($localKey),
             method_exists($throughInstance, 'getDeletedAtColumn') ? $throughInstance->getDeletedAtColumn() : null,
         );
     }
@@ -767,7 +770,7 @@ abstract class Model implements \JsonSerializable
             $id ?? "{$name}_id",
             $this->getMorphClass(),
             $localKey,
-            $this->getAttribute($localKey),
+            $this->relationKey($localKey),
         );
     }
 
@@ -787,7 +790,7 @@ abstract class Model implements \JsonSerializable
             $id ?? "{$name}_id",
             $this->getMorphClass(),
             $localKey,
-            $this->getAttribute($localKey),
+            $this->relationKey($localKey),
         );
     }
 
@@ -1028,6 +1031,7 @@ abstract class Model implements \JsonSerializable
         $instance->attributes = $row;
         $instance->original   = $row;
         $instance->exists     = true;
+        $instance->fromRow    = true;
         return $instance;
     }
 
@@ -1207,6 +1211,26 @@ abstract class Model implements \JsonSerializable
 
         $accessor = static::accessorFor($key);
         return $accessor === null ? $value : $this->{$accessor}($value);
+    }
+
+    /**
+     * Value of a key column a relation needs.
+     *
+     * @internal
+     * @throws \LogicException the model was read without that column: the
+     *                         relation would look empty when it is not
+     */
+    public function relationKey(string $key): mixed
+    {
+        if ($this->fromRow && !array_key_exists($key, $this->attributes) && static::accessorFor($key) === null) {
+            throw new \LogicException(sprintf(
+                'A relation of [%s] needs the column [%s], which was not selected. Add it to select().',
+                static::class,
+                $key
+            ));
+        }
+
+        return $this->getAttribute($key);
     }
 
     /**

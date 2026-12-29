@@ -112,7 +112,7 @@ abstract class SchemaGrammar
             if ($column->autoIncrement) {
                 throw new \LogicException("Adding the auto-increment column [{$column->name}] to an existing table is not supported.");
             }
-            $statements[] = "ALTER TABLE {$table} ADD COLUMN " . $this->column($column);
+            $statements[] = $this->addColumn($blueprint, $column);
         }
 
         foreach ($blueprint->getIndexes() as $index) {
@@ -139,6 +139,9 @@ abstract class SchemaGrammar
         return 'ALTER TABLE ' . $this->table($from) . ' RENAME TO ' . $this->table($to);
     }
 
+    /** Undo what a failed statement may have left open. */
+    public function failed(): void {}
+
     // ── Pieces ──────────────────────────────────────────────────────────────
 
     protected function column(ColumnDefinition $column): string
@@ -157,6 +160,11 @@ abstract class SchemaGrammar
         }
 
         return $sql . $this->checkConstraint($column);
+    }
+
+    protected function addColumn(Blueprint $blueprint, ColumnDefinition $column): string
+    {
+        return "ALTER TABLE {$this->table($blueprint->table)} ADD COLUMN " . $this->column($column);
     }
 
     protected function unsignedSuffix(ColumnDefinition $column): string

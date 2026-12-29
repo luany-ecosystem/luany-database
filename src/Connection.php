@@ -240,6 +240,57 @@ class Connection
     }
 
     /**
+     * Rows of a SELECT as the server sends them, on a connection of their own
+     * (see QueryBuilder::cursor()). SQLite already works this way.
+     *
+     * @param array<int|string, mixed> $bindings
+     * @return \Generator<int, array<string, mixed>>
+     */
+    public function stream(string $sql, array $bindings = []): \Generator
+    {
+        $driver = $this->getDriverName();
+        if ($driver === 'sqlite') {
+            $stmt = $this->execute($sql, $bindings);
+            while (($row = $stmt->fetch(\PDO::FETCH_ASSOC)) !== false) {
+                yield $row;
+            }
+            return;
+        }
+        if ($this->transactionLevel > 0 || $this->pdo->inTransaction()) {
+            throw new \LogicException('A streamed cursor uses another connection, which does not see the changes of the open transaction. Use cursor() or chunk() here.');
+        }
+        if ($this->reconnector === null) {
+            throw new \LogicException('A streamed cursor needs a second connection, and this one was created from a PDO without a reconnector. Use cursor() or chunk().');
+        }
+
+        $own = new static(($this->reconnector)());
+        $own->observer = $this->observer;
+
+        if ($driver === 'mysql') {
+            $attribute = defined('Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY') ? 'Pdo\\Mysql::ATTR_USE_BUFFERED_QUERY' : 'PDO::MYSQL_ATTR_USE_BUFFERED_QUERY';
+            // The server gives up after 60 seconds waiting for a slow loop to read more.
+            $own->pdo->exec('SET SESSION net_write_timeout = 3600');
+            $own->pdo->setAttribute((int) constant($attribute), false);
+            $stmt = $own->execute($sql, $bindings);
+            while (($row = $stmt->fetch(\PDO::FETCH_ASSOC)) !== false) {
+                yield $row;
+            }
+            return;
+        }
+
+        // PostgreSQL: a server-side cursor, read in blocks.
+        $own->pdo->beginTransaction();
+        $own->execute("DECLARE luany_stream NO SCROLL CURSOR FOR {$sql}", $bindings);
+        do {
+            $rows = $own->pdo->query('FETCH 1000 FROM luany_stream')->fetchAll(\PDO::FETCH_ASSOC);
+            foreach ($rows as $row) {
+                yield $row;
+            }
+        } while (count($rows) === 1000);
+        $own->pdo->commit();
+    }
+
+    /**
      * Watch every statement: QueryObserver::querying() before it runs,
      * queried() after it succeeds. One observer per connection; null removes it.
      */

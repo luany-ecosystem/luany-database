@@ -59,13 +59,13 @@ class HasManyThrough extends Relation
     public function batchLoad(array $models, string $relationName): void
     {
         $values = array_values(array_unique(array_filter(
-            array_map(fn (Model $m) => $m->getAttribute($this->localKey), $models),
+            array_map(fn (Model $m) => $m->relationKey($this->localKey), $models),
             fn ($v) => $v !== null,
         )));
 
         $grouped = [];
         if ($values !== []) {
-            foreach ($this->keyed($this->baseQuery(), "{$this->throughTable}.{$this->firstKey}", $values)->get() as $row) {
+            foreach ($this->rowsFor($this->baseQuery(), "{$this->throughTable}.{$this->firstKey}", $values) as $row) {
                 $grouped[(string) $row[self::THROUGH_KEY]][] = $this->hydrate($row);
             }
         }

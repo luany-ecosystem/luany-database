@@ -6,6 +6,20 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`cursor(stream: true)`** reads the rows as MySQL or PostgreSQL send them, instead of holding the whole result in memory. It uses a second connection while the loop runs, so the loop can run other queries, and it is not available inside a transaction. `cursor()` works as before.
+
+### Fixed
+- Eager loading failed with more than about 65,000 parents (32,766 on SQLite). The list of keys is split into several queries. A constraint with `limit()` is not split.
+- Eager loading with a `select()` that left out the key column gave empty relations. The column is added.
+- MySQL: `count()` and `paginate()` with `distinct()` or `groupBy()` failed when two joined tables had a column with the same name.
+- SQLite: adding a `useCurrent()` column to a table with rows failed. The existing rows get the current time, as on MySQL and PostgreSQL.
+
+### Changed
+- **A relation of a model read without its key column throws a `LogicException`** that names the column. `Post::query()->select('id', 'title')->first()->author` returned `null`, as if there were no author. `isset($post->author)` and `$post->author ?? null` throw too. Add the column to `select()`.
+
 ## [1.13.0] — 2026-12-28
 
 Fixes for the defects found by a full audit. Read "Changed" before updating.

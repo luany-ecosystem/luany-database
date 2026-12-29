@@ -19,6 +19,9 @@ abstract class Relation
     /** @var (\Closure(ModelQuery<Model>): mixed)|null */
     protected ?\Closure $constraint = null;
 
+    /** Leaves room for the parameters of the constraint on SQLite. */
+    private const KEYS_PER_QUERY = 30000;
+
     private static int $aliasCounter = 0;
 
     abstract public function getResults(): mixed;
@@ -78,6 +81,26 @@ abstract class Relation
         return $query->scope('luany.key.' . $column, static fn (QueryBuilder $q) => is_array($value)
             ? $q->whereIn($column, array_values($value))
             : $q->where($column, '=', $value));
+    }
+
+    /**
+     * Rows of every parent in $keys. Drivers accept at most 65,535 parameters
+     * in a query (SQLite 32,766): longer lists take one query per block. Each
+     * parent is in one block only, so its rows keep their order. A constraint
+     * with limit() counts rows of all parents together and is not split.
+     *
+     * @param list<mixed> $keys
+     * @return array<int, array<string, mixed>>
+     */
+    protected function rowsFor(QueryBuilder $query, string $column, array $keys): array
+    {
+        $blocks = $query->isLimited() ? [$keys] : array_chunk($keys, self::KEYS_PER_QUERY);
+        $rows   = [];
+        foreach ($blocks as $block) {
+            $rows = array_merge($rows, $this->keyed(clone $query, $column, $block)->get());
+        }
+
+        return $rows;
     }
 
     protected function correlated(QueryBuilder $query, string $column, string $parentColumn): QueryBuilder
