@@ -4,7 +4,7 @@ namespace Luany\Database\Schema\Grammars;
 
 use Luany\Database\Schema\Blueprint;
 use Luany\Database\Schema\ColumnDefinition;
-use Luany\Database\Schema\ForeignKeyDefinition;
+use Luany\Database\Schema\TableRebuild;
 
 final class SQLiteSchemaGrammar extends SchemaGrammar
 {
@@ -93,13 +93,23 @@ final class SQLiteSchemaGrammar extends SchemaGrammar
         return ['DROP INDEX ' . $this->grammar->wrap($name)];
     }
 
-    protected function compileDropForeign(Blueprint $blueprint, string $name): array
+    protected function compileDropForeign(Blueprint $blueprint, array $names): array
     {
-        throw new \LogicException('SQLite cannot drop a foreign key from an existing table; recreate the table instead.');
+        return [new TableRebuild($this->pdo, $blueprint->table, dropForeign: $names)];
     }
 
-    protected function compileAddForeign(Blueprint $blueprint, ForeignKeyDefinition $fk): array
+    protected function compileAddForeign(Blueprint $blueprint, array $keys): array
     {
-        throw new \LogicException('SQLite cannot add a foreign key to an existing table; declare it in Schema::create().');
+        return [new TableRebuild($this->pdo, $blueprint->table, addForeign: array_map($this->foreignKey(...), $keys))];
+    }
+
+    protected function compileChange(Blueprint $blueprint, array $columns): array
+    {
+        $definitions = [];
+        foreach ($columns as $column) {
+            $definitions[$column->name] = $this->column($column);
+        }
+
+        return [new TableRebuild($this->pdo, $blueprint->table, columns: $definitions)];
     }
 }

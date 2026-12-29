@@ -7,6 +7,7 @@ use Luany\Database\Schema\Blueprint;
 use Luany\Database\Schema\ColumnDefinition;
 use Luany\Database\Schema\Expression;
 use Luany\Database\Schema\ForeignKeyDefinition;
+use Luany\Database\Schema\TableRebuild;
 
 /**
  * Turns a Blueprint into DDL statements for one driver. Identifiers are
@@ -29,11 +30,23 @@ abstract class SchemaGrammar
     /** @return list<string> */
     abstract protected function compileDropIndex(Blueprint $blueprint, string $name): array;
 
-    /** @return list<string> */
-    abstract protected function compileDropForeign(Blueprint $blueprint, string $name): array;
+    /**
+     * @param non-empty-list<string> $names
+     * @return list<string|TableRebuild>
+     */
+    abstract protected function compileDropForeign(Blueprint $blueprint, array $names): array;
 
-    /** @return list<string> */
-    abstract protected function compileAddForeign(Blueprint $blueprint, ForeignKeyDefinition $fk): array;
+    /**
+     * @param non-empty-list<ForeignKeyDefinition> $keys
+     * @return list<string|TableRebuild>
+     */
+    abstract protected function compileAddForeign(Blueprint $blueprint, array $keys): array;
+
+    /**
+     * @param non-empty-list<ColumnDefinition> $columns
+     * @return list<string|TableRebuild>
+     */
+    abstract protected function compileChange(Blueprint $blueprint, array $columns): array;
 
     /**
      * @return list<string>
@@ -44,6 +57,9 @@ abstract class SchemaGrammar
         $primary = [];
 
         foreach ($blueprint->getColumns() as $column) {
+            if ($column->change) {
+                throw new \LogicException("change() on [{$column->name}] is for Schema::table(), not create().");
+            }
             $lines[] = $this->column($column);
             if ($column->primary && !$column->autoIncrement) {
                 $primary[] = $column->name;
@@ -78,7 +94,7 @@ abstract class SchemaGrammar
     }
 
     /**
-     * @return list<string>
+     * @return list<string|TableRebuild>
      */
     public function compileAlter(Blueprint $blueprint): array
     {
@@ -86,14 +102,18 @@ abstract class SchemaGrammar
         $statements = [];
 
         // Drops and renames first, then additions.
+        $foreign = [];
         foreach ($blueprint->getCommands() as $command) {
-            switch ($command[0]) {
-                case 'dropForeign':
-                    array_push($statements, ...$this->compileDropForeign($blueprint, (string) $command[1]));
-                    break;
-                case 'dropIndex':
-                    array_push($statements, ...$this->compileDropIndex($blueprint, (string) $command[1]));
-                    break;
+            if ($command[0] === 'dropForeign') {
+                $foreign[] = (string) $command[1];
+            }
+        }
+        if ($foreign !== []) {
+            $statements = $this->compileDropForeign($blueprint, $foreign);
+        }
+        foreach ($blueprint->getCommands() as $command) {
+            if ($command[0] === 'dropIndex') {
+                array_push($statements, ...$this->compileDropIndex($blueprint, (string) $command[1]));
             }
         }
         foreach ($blueprint->getCommands() as $command) {
@@ -108,7 +128,20 @@ abstract class SchemaGrammar
             }
         }
 
+        $changes = array_values(array_filter($blueprint->getColumns(), fn (ColumnDefinition $c) => $c->change));
+        foreach ($changes as $column) {
+            if ($column->autoIncrement || $column->primary) {
+                throw new \LogicException("Changing the primary key [{$column->name}] is not supported.");
+            }
+        }
+        if ($changes !== []) {
+            array_push($statements, ...$this->compileChange($blueprint, $changes));
+        }
+
         foreach ($blueprint->getColumns() as $column) {
+            if ($column->change) {
+                continue;
+            }
             if ($column->autoIncrement) {
                 throw new \LogicException("Adding the auto-increment column [{$column->name}] to an existing table is not supported.");
             }
@@ -122,8 +155,9 @@ abstract class SchemaGrammar
             $statements[] = $this->createIndex($blueprint, $index);
         }
 
-        foreach ($blueprint->getForeignKeys() as $fk) {
-            array_push($statements, ...$this->compileAddForeign($blueprint, $fk));
+        $keys = $blueprint->getForeignKeys();
+        if ($keys !== []) {
+            array_push($statements, ...$this->compileAddForeign($blueprint, $keys));
         }
 
         return $statements;
@@ -160,6 +194,28 @@ abstract class SchemaGrammar
         }
 
         return $sql . $this->checkConstraint($column);
+    }
+
+    /**
+     * The name the column has in the database now: the statements are built
+     * before a renameColumn() of the same blueprint runs.
+     */
+    protected function currentName(Blueprint $blueprint, string $column): string
+    {
+        foreach (array_reverse($blueprint->getCommands()) as $command) {
+            if ($command[0] === 'renameColumn' && strcasecmp((string) ($command[2] ?? ''), $column) === 0) {
+                $column = (string) $command[1];
+            }
+        }
+
+        return $column;
+    }
+
+    protected function refuseAutoIncrement(ColumnDefinition $column, bool $autoIncrement): void
+    {
+        if ($autoIncrement) {
+            throw new \LogicException("Changing the auto-increment column [{$column->name}] is not supported.");
+        }
     }
 
     protected function addColumn(Blueprint $blueprint, ColumnDefinition $column): string

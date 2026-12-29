@@ -78,13 +78,25 @@ final class MySqlSchemaGrammar extends SchemaGrammar
         return ['ALTER TABLE ' . $this->table($blueprint->table) . ' DROP INDEX ' . $this->grammar->wrap($name)];
     }
 
-    protected function compileDropForeign(Blueprint $blueprint, string $name): array
+    protected function compileDropForeign(Blueprint $blueprint, array $names): array
     {
-        return ['ALTER TABLE ' . $this->table($blueprint->table) . ' DROP FOREIGN KEY ' . $this->grammar->wrap($name)];
+        return array_map(fn (string $name) => 'ALTER TABLE ' . $this->table($blueprint->table) . ' DROP FOREIGN KEY ' . $this->grammar->wrap($name), $names);
     }
 
-    protected function compileAddForeign(Blueprint $blueprint, ForeignKeyDefinition $fk): array
+    protected function compileAddForeign(Blueprint $blueprint, array $keys): array
     {
-        return ['ALTER TABLE ' . $this->table($blueprint->table) . ' ADD ' . $this->foreignKey($fk)];
+        return array_map(fn (ForeignKeyDefinition $fk) => 'ALTER TABLE ' . $this->table($blueprint->table) . ' ADD ' . $this->foreignKey($fk), $keys);
+    }
+
+    protected function compileChange(Blueprint $blueprint, array $columns): array
+    {
+        $extra = $this->pdo->prepare('SELECT EXTRA FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?');
+
+        return array_map(function (ColumnDefinition $column) use ($blueprint, $extra) {
+            $extra->execute([$blueprint->table, $this->currentName($blueprint, $column->name)]);
+            $this->refuseAutoIncrement($column, str_contains((string) $extra->fetchColumn(), 'auto_increment'));
+
+            return 'ALTER TABLE ' . $this->table($blueprint->table) . ' MODIFY COLUMN ' . $this->column($column);
+        }, $columns);
     }
 }

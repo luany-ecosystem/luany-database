@@ -553,4 +553,94 @@ class DriverIntegrationTest extends TestCase
         $this->assertSame(0, $row()->first()['stock']);
         $this->assertCount(1, $row()->whereBetween('money', [1, '99999999999999999999.5'])->get());
     }
+
+    public function test_columns_of_a_table_with_rows_can_change(): void
+    {
+        $schema = \Luany\Database\Schema\Schema::for($this->conn);
+        $schema->dropIfExists('lu_changes');
+        $schema->create('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+            $t->id();
+            $t->string('code', 20)->default('7');
+            $t->enum('state', ['on', 'off'])->default('on');
+            $t->boolean('active')->default(true);
+            $t->tinyInteger('flag')->default(1);
+            $t->string('note', 100)->nullable()->index();
+        });
+        $pdo = $this->conn->getPdo();
+        $row = fn () => $pdo->query('SELECT * FROM lu_changes ORDER BY id')->fetch(\PDO::FETCH_ASSOC);
+        $pdo->exec("INSERT INTO lu_changes (code, note) VALUES ('42', 'a long note')");
+
+        try {
+            $schema->table('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+                $t->integer('code')->default(9)->change();
+                $t->enum('state', ['on', 'off', 'idle'])->default('idle')->change();
+                $t->integer('active')->change();
+                $t->boolean('flag')->default(false)->change();
+                $t->text('extra')->nullable();
+            });
+            $pdo->exec("INSERT INTO lu_changes (active) VALUES (5)");
+            $this->assertSame([42, 'on', 1, 1, 'a long note'], [(int) $row()['code'], $row()['state'], (int) $row()['active'], (int) $row()['flag'], $row()['note']]);
+            $new = $pdo->query('SELECT * FROM lu_changes WHERE active = 5')->fetch(\PDO::FETCH_ASSOC);
+            $this->assertSame([9, 'idle', 0], [(int) $new['code'], $new['state'], (int) $new['flag']]);
+
+            foreach ([
+                'a value too long is not cut' => fn ($t) => $t->string('note', 3)->nullable()->change(),
+                'a NULL is refused'           => fn ($t) => $t->string('note', 100)->change(),
+                'a value left out of an enum' => fn ($t) => $t->enum('state', ['on', 'off'])->change(),
+                'the auto-increment id'       => fn ($t) => $t->string('id')->change(),
+            ] as $case => $change) {
+                try {
+                    $schema->table('lu_changes', $change);
+                    $this->fail($case);
+                } catch (\PDOException | \LogicException) {
+                    $this->assertSame('a long note', $row()['note'], $case);
+                }
+            }
+
+            $schema->table('lu_changes', fn ($t) => $t->string('state', 9)->change()); // no longer an enum
+            $pdo->exec("INSERT INTO lu_changes (active, state) VALUES (6, 'other')");
+            $this->assertSame(3, (int) $pdo->query('SELECT COUNT(*) FROM lu_changes')->fetchColumn());
+        } finally {
+            $schema->dropIfExists('lu_changes');
+        }
+    }
+
+    public function test_a_column_can_be_renamed_and_changed_in_one_call(): void
+    {
+        $schema = \Luany\Database\Schema\Schema::for($this->conn);
+        $schema->dropIfExists('lu_changes');
+        $schema->create('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+            $t->id();
+            $t->enum('status', ['a', 'b'])->default('a');
+            $t->boolean('active')->default(true);
+        });
+        $pdo = $this->conn->getPdo();
+        $pdo->exec("INSERT INTO lu_changes (status) VALUES ('b')");
+
+        try {
+            try {
+                $schema->table('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+                    $t->renameColumn('id', 'temporary');
+                    $t->renameColumn('temporary', 'num');
+                    $t->bigInteger('num')->change();
+                });
+                $this->fail('the auto-increment would be lost');
+            } catch (\LogicException $e) {
+                $this->assertStringContainsString('auto-increment', $e->getMessage());
+            }
+            $this->assertSame(['id', 'status', 'active'], $schema->getColumnListing('lu_changes'), 'nothing was renamed');
+
+            $schema->table('lu_changes', function (\Luany\Database\Schema\Blueprint $t) {
+                $t->renameColumn('status', 'state');
+                $t->renameColumn('active', 'level');
+                $t->enum('state', ['a', 'b', 'c'])->change();
+                $t->tinyInteger('level')->change();
+            });
+            $pdo->exec("INSERT INTO lu_changes (state, level) VALUES ('c', 7)");
+            $rows = array_map(fn (array $r) => [(int) $r[0], $r[1], (int) $r[2]], $pdo->query('SELECT id, state, level FROM lu_changes ORDER BY id')->fetchAll(\PDO::FETCH_NUM));
+            $this->assertSame([[1, 'b', 1], [2, 'c', 7]], $rows);
+        } finally {
+            $schema->dropIfExists('lu_changes');
+        }
+    }
 }

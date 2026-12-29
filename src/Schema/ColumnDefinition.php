@@ -20,6 +20,7 @@ class ColumnDefinition
     public bool $unique = false;
     public bool $index = false;
     public bool $useCurrent = false;
+    public bool $change = false;
 
     /**
      * @param array<string, mixed> $options Type options (length, precision, scale, values …)
@@ -76,6 +77,17 @@ class ColumnDefinition
     public function useCurrent(): static
     {
         $this->useCurrent = true;
+        return $this;
+    }
+
+    /**
+     * Change a column that exists, in Schema::table(). The definition replaces
+     * the old one: repeat nullable() and default() to keep them. Indexes and
+     * foreign keys stay.
+     */
+    public function change(): static
+    {
+        $this->change = true;
         return $this;
     }
 }

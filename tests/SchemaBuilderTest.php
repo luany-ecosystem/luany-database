@@ -150,15 +150,6 @@ class SchemaBuilderTest extends TestCase
         ], (new PostgresSchemaGrammar(new Grammar('pgsql'), $this->pdo))->compileAlter($pg));
     }
 
-    public function test_sqlite_limitations_are_explicit(): void
-    {
-        $this->schema->create('t', fn (Blueprint $t) => $t->id());
-
-        $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('SQLite cannot add a foreign key');
-        $this->schema->table('t', fn (Blueprint $t) => $t->foreign('x')->on('users'));
-    }
-
     public function test_identifiers_and_options_are_validated(): void
     {
         try {
