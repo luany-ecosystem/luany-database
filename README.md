@@ -46,7 +46,7 @@ composer require luany/database
 
 ## 2. Connection
 
-`Connection` is a PDO wrapper. It does **not** enforce a singleton — that responsibility belongs to the application's `DatabaseServiceProvider`.
+`Connection` is a PDO wrapper. It does **not** enforce a singleton — that is up to the application. In a Luany project the framework makes one connection from `.env`.
 
 ```php
 use Luany\Database\Connection;
@@ -344,7 +344,7 @@ protected string $primaryKey   = 'uuid';
 protected bool   $incrementing = false;
 ```
 
-**Register the connection** (done once in your `DatabaseServiceProvider`):
+**Register the connection** (once, at the start; a Luany project does it for you):
 
 ```php
 User::setConnection($connection);
