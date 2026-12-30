@@ -6,8 +6,8 @@ namespace Luany\Database;
  * Connection
  *
  * PDO connection factory and wrapper.
- * Does NOT enforce singleton — that responsibility belongs to
- * the application's DatabaseServiceProvider.
+ * Does NOT enforce singleton — luany/framework makes one
+ * connection from .env; without it, keep one yourself.
  *
  * Usage:
  *   $connection = Connection::make([
