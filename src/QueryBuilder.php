@@ -1250,6 +1250,9 @@ class QueryBuilder
 
     private function addWhere(string $boolean, string $column, string $operator, mixed $value): static
     {
+        if (is_array($value)) {
+            throw new \InvalidArgumentException("where() on [{$column}] compares with one value and got an array. Use whereIn() for a list, or whereRaw(\$sql, \$bindings) for a condition in SQL.");
+        }
         $wrapped  = $this->grammar->wrap($column);
         $operator = $this->grammar->operator($operator);
 

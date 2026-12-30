@@ -121,10 +121,6 @@ abstract class Model implements \JsonSerializable
     /** Read from the database: a column it does not have was not selected. */
     private bool $fromRow = false;
 
-    /** Relations to eager-load on the next query */
-    /** @var array<string, mixed> */
-    protected static array $eagerLoad = [];
-
     // ── Shared connection ────────────────────────────────────────────────────
 
     private static Connection|\Closure|null $connection = null;
@@ -180,35 +176,6 @@ abstract class Model implements \JsonSerializable
         return static::query()->with(...$relations);
     }
 
-    /**
-     * Set the eager-load relations for the next query.
-     * Called by EagerProxy before delegating to all() or find().
-     * Consumed by find()/all() before the query executes.
-     *
-     * @internal Used by EagerProxy — do not call directly.
-     *
-     * @param string[] $relations
-     */
-    public static function setEagerLoad(array $relations): void
-    {
-        static::$eagerLoad = $relations;
-    }
-
-    /**
-     * Take (and clear) the pending eager-load list.
-     *
-     * Consumed BEFORE the query runs so that an early return or an exception
-     * can never leak the list into an unrelated later query.
-     *
-     * @return array<int|string, mixed>
-     */
-    private static function pullEagerLoad(): array
-    {
-        $relations         = static::$eagerLoad;
-        static::$eagerLoad = [];
-        return $relations;
-    }
-
     // ── Static query methods ─────────────────────────────────────────────────
 
     /**
@@ -236,13 +203,28 @@ abstract class Model implements \JsonSerializable
     }
 
     /**
-     * Start a query through a local scope: User::active() → scopeActive().
+     * Query methods that can also start a query: Post::orderBy('title')->get().
+     * Only those that read. Bulk writes need query(), so that they are never
+     * mistaken for a method of one model.
+     */
+    private const STARTS_QUERY = [
+        'doesntHave', 'first', 'firstOrFail', 'has', 'limit', 'onlyTrashed', 'orderBy', 'orderByDesc',
+        'paginate', 'pluck', 'select', 'when', 'whereBetween', 'whereColumn', 'whereDoesntHave', 'whereHas', 'whereIn',
+        'whereNested', 'whereNotBetween', 'whereNotIn', 'whereNotNull', 'whereNull', 'withCount', 'withTrashed',
+    ];
+
+    /**
+     * Start a query through a local scope, User::active() → scopeActive(),
+     * or through one of the query methods in STARTS_QUERY.
      *
      * @param array<int, mixed> $arguments
      */
     public static function __callStatic(string $method, array $arguments): mixed
     {
-        if (method_exists(static::class, 'scope' . ucfirst($method))) {
+        if ($arguments !== [] && in_array($method, ['withTrashed', 'onlyTrashed'], true)) {
+            throw new \ArgumentCountError(static::class . "::{$method}() takes no arguments. Use {$method}()->orderBy(...)->get().");
+        }
+        if (in_array($method, self::STARTS_QUERY, true) || method_exists(static::class, 'scope' . ucfirst($method))) {
             return static::query()->{$method}(...$arguments);
         }
 
@@ -320,7 +302,6 @@ abstract class Model implements \JsonSerializable
      */
     public static function find(int|string $id): ?static
     {
-        $with     = static::pullEagerLoad();
         $instance = new static();
         $row = static::newQuery()
             ->where($instance->primaryKey, '=', $id)
@@ -330,10 +311,7 @@ abstract class Model implements \JsonSerializable
             return null;
         }
 
-        $model = static::hydrateFromRow($row);
-        static::eagerLoadRelations([$model], $with);
-
-        return $model;
+        return static::hydrateFromRow($row);
     }
 
     /**
@@ -347,7 +325,6 @@ abstract class Model implements \JsonSerializable
      */
     public static function all(string $orderBy = ''): array
     {
-        $with  = static::pullEagerLoad();
         $query = static::newQuery();
 
         if ($orderBy !== '') {
@@ -360,58 +337,64 @@ abstract class Model implements \JsonSerializable
             }
         }
 
-        $models = array_map(
+        return array_map(
             fn(array $row) => static::hydrateFromRow($row),
             $query->get()
         );
-
-        static::eagerLoadRelations($models, $with);
-
-        return $models;
     }
 
     /**
-     * Return records matching a raw WHERE clause.
+     * Start a query with a condition: where('price', '>', 10), or
+     * where('active', 1) for "=". Values are always bound.
      *
-     * WARNING: $conditions is raw SQL. Never interpolate user input into it —
-     * always use ? placeholders and pass values in $bindings.
-     * For a fully escaped API use static::query()->where(column, operator, value).
+     *   User::where('active', 1)->orderBy('name')->get();
      *
-     * @param  string  $conditions  e.g. 'email = ? AND active = ?'
-     * @param  array<int|string, mixed>  $bindings    e.g. ['a@b.com', 1]
-     * @return array<int, static>
+     * @return ModelQuery<static>
      */
-    public static function where(string $conditions, array $bindings = []): array
+    public static function where(string $column, mixed $operator, mixed $value = null): ModelQuery
     {
-        return array_map(
-            fn(array $row) => static::hydrateFromRow($row),
-            static::newQuery()->whereRaw($conditions, $bindings)->get()
-        );
+        $query = static::query();
+        // Not chained: where() is forwarded by ModelQuery::__call (returns the query).
+        $query->where(...func_get_args());
+
+        return $query;
     }
 
     /**
-     * Return the first record matching a WHERE clause, or null.
+     * Start a query with a condition in SQL. The SQL is NOT escaped: never put
+     * input in it, use ? and pass the values in $bindings.
      *
-     * @param array<int|string, mixed> $bindings
+     *   User::whereRaw('LOWER(email) = ?', [$email])->first();
+     *
+     * @param  array<int|string, mixed> $bindings
+     * @return ModelQuery<static>
      */
-    public static function firstWhere(string $conditions, array $bindings = []): ?static
+    public static function whereRaw(string $sql, array $bindings = []): ModelQuery
     {
-        $row = static::newQuery()->whereRaw($conditions, $bindings)->first();
-        return $row === null ? null : static::hydrateFromRow($row);
+        $query = static::query();
+        $query->whereRaw($sql, $bindings);
+
+        return $query;
+    }
+
+    /** The first record that matches, or null: firstWhere('email', $email). */
+    public static function firstWhere(string $column, mixed $operator, mixed $value = null): ?static
+    {
+        return static::query()->firstWhere(...func_get_args());
     }
 
     /**
-     * Count records, optionally with a WHERE clause.
+     * Count every record. With a condition: User::where('active', 1)->count().
      *
-     * @param array<int|string, mixed> $bindings
+     * @throws \ArgumentCountError With arguments. PHP ignores extra ones, so count('active = ?', [1]), valid in 1.x, would count everything.
      */
-    public static function count(string $conditions = '', array $bindings = []): int
+    public static function count(): int
     {
-        if ($conditions === '') {
-            return static::newQuery()->count();
+        if (func_num_args() > 0) {
+            throw new \ArgumentCountError(static::class . '::count() takes no arguments. Use where(...)->count() or whereRaw($sql, $bindings)->count().');
         }
 
-        return static::newQuery()->whereRaw($conditions, $bindings)->count();
+        return static::newQuery()->count();
     }
 
     /**

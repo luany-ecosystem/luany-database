@@ -6,6 +6,33 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [2.0.0] — Unreleased
+
+### Changed
+- **`Model::where()` starts a query**, like `Model::query()->where()`: `User::where('active', 1)->orderBy('name')->get()`. It used to take SQL and return an array.
+- **`Model::firstWhere()`** takes a column and a value: `User::firstWhere('email', $email)`.
+- **`Model::count()`** takes no arguments: `User::where('active', 1)->count()`.
+- **`withTrashed()` and `onlyTrashed()`** start a query: `Post::withTrashed()->orderBy('title')->get()`.
+- `where()` and `orWhere()` refuse an array as the value, which reached the database as an error. Use `whereIn()`.
+
+The 1.x forms throw, and the message says what to write. None of them runs as a different query.
+
+| 1.x | 2.0 |
+|---|---|
+| `User::where('active = ?', [1])` | `User::where('active', 1)->get()` |
+| `User::where($sql, $bindings)` | `User::whereRaw($sql, $bindings)->get()` |
+| `User::firstWhere('email = ?', [$email])` | `User::firstWhere('email', $email)` |
+| `User::count('active = ?', [1])` | `User::where('active', 1)->count()` |
+| `Post::withTrashed('title DESC')` | `Post::withTrashed()->orderByDesc('title')->get()` |
+
+### Added
+- **`Model::whereRaw()`** starts a query with a condition in SQL.
+- Methods that read can start a query: `Post::whereIn(…)`, `Post::orderBy(…)`, `Post::with(…)`, `Post::paginate(…)`. Bulk writes always need `query()`.
+- `foreach` over a query runs it: `foreach (Post::where('active', 1) as $post)`.
+
+### Removed
+- `EagerProxy` and `Model::setEagerLoad()`, unused since `Model::with()` returns a query.
+
 ## [1.16.0] — 2026-12-29
 
 ### Added

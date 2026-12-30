@@ -29,9 +29,8 @@ use Luany\Database\QueryBuilder;
  *   $article->restore()       → clears deleted_at
  *   $article->forceDelete()   → permanently removes the row
  *   $article->trashed()       → true if soft-deleted
- *   Article::withTrashed()    → returns all records, including soft-deleted
- *   Article::onlyTrashed()    → returns only soft-deleted records
- *   Article::query()->withTrashed() / ->onlyTrashed() → the same as a query (filter, paginate, find)
+ *   Article::withTrashed()    → a query over every record: ->get(), ->where(...), ->find($id)
+ *   Article::onlyTrashed()    → a query over the soft-deleted ones
  *
  * Overrides:
  *   newQuery() → automatically adds WHERE deleted_at IS NULL to every standard query
@@ -153,59 +152,5 @@ trait SoftDeletes
     public function trashed(): bool
     {
         return $this->getAttribute($this->deletedAtColumn) !== null;
-    }
-
-    // ── Static query methods ───────────────────────────────────────────────────
-
-    /**
-     * Return all records, including soft-deleted ones.
-     *
-     * @return static[]
-     */
-    public static function withTrashed(string $orderBy = ''): array
-    {
-        $query = static::newQueryUnscoped();
-
-        if ($orderBy !== '') {
-            static::validateOrderBy($orderBy);
-            foreach (explode(',', $orderBy) as $term) {
-                $parts  = preg_split('/\s+/', trim($term));
-                $column = $parts[0];
-                $dir    = strtoupper($parts[1] ?? 'ASC');
-                $query  = $query->orderBy($column, $dir);
-            }
-        }
-
-        return array_map(
-            fn(array $row) => static::hydrateFromRow($row),
-            $query->get()
-        );
-    }
-
-    /**
-     * Return only soft-deleted records.
-     *
-     * @return static[]
-     */
-    public static function onlyTrashed(string $orderBy = ''): array
-    {
-        $instance = new static();
-        $query    = static::newQueryUnscoped()
-            ->whereNotNull($instance->deletedAtColumn);
-
-        if ($orderBy !== '') {
-            static::validateOrderBy($orderBy);
-            foreach (explode(',', $orderBy) as $term) {
-                $parts  = preg_split('/\s+/', trim($term));
-                $column = $parts[0];
-                $dir    = strtoupper($parts[1] ?? 'ASC');
-                $query  = $query->orderBy($column, $dir);
-            }
-        }
-
-        return array_map(
-            fn(array $row) => static::hydrateFromRow($row),
-            $query->get()
-        );
     }
 }

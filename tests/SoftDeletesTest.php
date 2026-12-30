@@ -160,19 +160,19 @@ class SoftDeletesTest extends TestCase
         $article = ArticleModel::find(1);
         $article->delete();
 
-        $all = ArticleModel::withTrashed();
+        $all = ArticleModel::withTrashed()->get();
         $this->assertCount(3, $all); // all 3, including soft-deleted
     }
 
     public function test_withTrashed_returns_model_instances(): void
     {
-        $all = ArticleModel::withTrashed();
+        $all = ArticleModel::withTrashed()->get();
         $this->assertContainsOnlyInstancesOf(ArticleModel::class, $all);
     }
 
-    public function test_withTrashed_accepts_order_by(): void
+    public function test_withTrashed_can_be_ordered(): void
     {
-        $all = ArticleModel::withTrashed('title DESC');
+        $all = ArticleModel::withTrashed()->orderByDesc('title')->get();
         $this->assertSame('Third', $all[0]->title);
     }
 
@@ -183,7 +183,7 @@ class SoftDeletesTest extends TestCase
         ArticleModel::find(1)->delete();
         ArticleModel::find(3)->delete();
 
-        $trashed = ArticleModel::onlyTrashed();
+        $trashed = ArticleModel::onlyTrashed()->get();
         $this->assertCount(2, $trashed);
     }
 
@@ -191,7 +191,7 @@ class SoftDeletesTest extends TestCase
     {
         ArticleModel::find(1)->delete();
 
-        $trashed = ArticleModel::onlyTrashed();
+        $trashed = ArticleModel::onlyTrashed()->get();
         $ids     = array_map(fn($a) => (int) $a->id, $trashed);
 
         $this->assertContains(1, $ids);
@@ -201,7 +201,7 @@ class SoftDeletesTest extends TestCase
 
     public function test_onlyTrashed_returns_empty_when_none_deleted(): void
     {
-        $this->assertSame([], ArticleModel::onlyTrashed());
+        $this->assertSame([], ArticleModel::onlyTrashed()->get());
     }
 
     // ── Normal model without SoftDeletes is unaffected ────────────────────────
@@ -228,18 +228,17 @@ class SoftDeletesTest extends TestCase
         $this->assertSame(0, (int) $stmt->fetch(\PDO::FETCH_ASSOC)['cnt']);
     }
 
-    // ── Invalid orderBy is rejected even on withTrashed/onlyTrashed ──────────
-
-    public function test_withTrashed_rejects_invalid_order_by(): void
+    /** The 1.x form, withTrashed('title DESC'), must not lose the order in silence. */
+    public function test_trashed_queries_refuse_the_order_of_1x(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        ArticleModel::withTrashed('title; DROP TABLE articles;--');
-    }
-
-    public function test_onlyTrashed_rejects_invalid_order_by(): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        ArticleModel::onlyTrashed('1=1');
+        foreach (['withTrashed', 'onlyTrashed'] as $method) {
+            try {
+                ArticleModel::{$method}('title DESC');
+                $this->fail("{$method}() accepted an argument");
+            } catch (\ArgumentCountError $e) {
+                $this->assertStringContainsString("{$method}()->orderBy(", $e->getMessage());
+            }
+        }
     }
 
     public function test_deleting_again_keeps_the_original_date(): void

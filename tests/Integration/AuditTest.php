@@ -375,7 +375,7 @@ class AuditTest extends TestCase
         $copy = clone $all;
         $copy->where('title', 'a1');
         $this->assertCount(3, $all->get());
-        $this->assertSame('a1', AuditPost::firstWhere('user_id = ?', [1])?->title);
+        $this->assertSame('a1', AuditPost::firstWhere('user_id', 1)?->title);
     }
 
     public function test_singularize(): void
