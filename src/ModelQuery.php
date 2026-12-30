@@ -27,7 +27,7 @@ namespace Luany\Database;
  * @implements \IteratorAggregate<int, TModel>
  * @mixin QueryBuilder
  */
-class ModelQuery implements \IteratorAggregate
+class ModelQuery implements \IteratorAggregate, \JsonSerializable
 {
     /** Name of the scope the SoftDeletes trait adds. */
     public const SOFT_DELETES = 'luany.soft_deletes';
@@ -431,6 +431,16 @@ class ModelQuery implements \IteratorAggregate
     public function getIterator(): \Traversable
     {
         return new \ArrayIterator($this->get());
+    }
+
+    /**
+     * A query in a JSON response is its rows, like get(), and not an empty object.
+     *
+     * @return array<int, TModel>
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->get();
     }
 
     /**

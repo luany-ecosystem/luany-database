@@ -15,7 +15,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **`withTrashed()` and `onlyTrashed()`** start a query: `Post::withTrashed()->orderBy('title')->get()`.
 - `where()` and `orWhere()` refuse an array as the value, which reached the database as an error. Use `whereIn()`.
 
-The 1.x forms throw, and the message says what to write. None of them runs as a different query.
+The 1.x forms with SQL throw, and the message says what to write.
+
+**Check by hand:** `if (Post::onlyTrashed())` and `empty(Post::withTrashed())`, without arguments, do not throw and are now always "not empty", because a query is an object. Write `Post::onlyTrashed()->exists()`.
 
 | 1.x | 2.0 |
 |---|---|
@@ -28,7 +30,7 @@ The 1.x forms throw, and the message says what to write. None of them runs as a 
 ### Added
 - **`Model::whereRaw()`** starts a query with a condition in SQL.
 - Methods that read can start a query: `Post::whereIn(…)`, `Post::orderBy(…)`, `Post::with(…)`, `Post::paginate(…)`. Bulk writes always need `query()`.
-- `foreach` over a query runs it: `foreach (Post::where('active', 1) as $post)`.
+- `foreach` over a query runs it, and so does JSON: `foreach (Post::where('active', 1) as $post)`, `return ['posts' => Post::where('active', 1)];`. The same for a relation: `$user->posts()`. They used to give nothing, and `{}`.
 
 ### Removed
 - `EagerProxy` and `Model::setEagerLoad()`, unused since `Model::with()` returns a query.

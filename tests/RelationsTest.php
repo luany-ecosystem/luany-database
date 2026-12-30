@@ -131,6 +131,28 @@ class RelationsTest extends TestCase
         $this->assertSame($first, $second);
     }
 
+    // ── a query or relation without get() ─────────────────────────────────────
+
+    public function test_a_query_in_json_is_its_rows(): void
+    {
+        $rows = json_encode(PostModel::query()->get());
+
+        $this->assertStringStartsWith('[{', $rows);
+        $this->assertSame($rows, json_encode(PostModel::where('id', '>', 0)));
+        $this->assertSame('{"posts":[]}', json_encode(['posts' => PostModel::where('id', -1)]));
+    }
+
+    public function test_a_relation_in_json_or_foreach_is_its_models(): void
+    {
+        $user = UserModel::find(1);
+        $post = $user->posts[0];
+
+        $this->assertSame(json_encode($user->posts), json_encode($user->posts()));
+        $this->assertSame(json_encode($post->author), json_encode($post->author()));
+        $this->assertSame(count($user->posts), iterator_count($user->posts()));
+        $this->assertSame([1], array_map(fn ($u) => (int) $u->id, iterator_to_array($post->author())));
+    }
+
     // ── hasMany ───────────────────────────────────────────────────────────────
 
     public function test_hasMany_returns_HasMany_descriptor(): void
