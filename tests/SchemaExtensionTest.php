@@ -7,7 +7,7 @@ use Luany\Database\Schema\ColumnDefinition;
 use Luany\Database\Schema\Schema;
 
 /**
- * Schema, Blueprint and ColumnDefinition can be extended (luany/pt).
+ * Schema, Blueprint and ColumnDefinition can be extended by packages.
  */
 class SchemaExtensionTest extends TestCase
 {

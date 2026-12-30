@@ -31,8 +31,8 @@ use Luany\Database\Schema\Grammars\SQLiteSchemaGrammar;
  *       }
  *   };
  *
- * Not final: packages may extend it (luany/pt's Esquema); newBlueprint()
- * decides the table definition class.
+ * Not final: packages may extend it; newBlueprint() decides the table
+ * definition class.
  *
  * @phpstan-consistent-constructor
  */

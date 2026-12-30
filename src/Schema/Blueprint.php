@@ -16,10 +16,9 @@ namespace Luany\Database\Schema;
  *       $table->softDeletes();
  *   });
  *
- * Not final: packages may extend it (luany/pt's Tabela adds Portuguese
- * names). Columns are created through newColumn() / newForeignId() /
- * newForeignKey(), so a
- * subclass can return its own ColumnDefinition subclass.
+ * Not final: packages may extend it. Columns are created through newColumn() /
+ * newForeignId() / newForeignKey(), so a subclass can return its own
+ * ColumnDefinition subclass.
  */
 class Blueprint
 {
