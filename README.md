@@ -363,16 +363,16 @@ $user = User::find(42);
 $users = User::all();
 $users = User::all('name ASC, created_at DESC');
 
-// Fluent, fully escaped query scoped to the model (respects SoftDeletes)
-$rows = User::query()->where('active', '=', 1)->orderBy('name')->get();
+// Conditions start a query; values are always bound (respects SoftDeletes)
+$users = User::where('active', 1)->where('age', '>', 18)->orderBy('name')->get();
+$user  = User::firstWhere('email', 'antonio@example.com');       // ?static
 
-// Raw WHERE clause — $conditions is raw SQL: ALWAYS use ? placeholders
-$users = User::where('active = ? AND age > ?', [1, 18]);
-$user  = User::firstWhere('email = ?', ['antonio@example.com']); // ?static
+// A condition in SQL — ALWAYS use ? placeholders for values
+$users = User::whereRaw('LOWER(name) LIKE ?', ['ana%'])->get();
 
 // Count
 $total    = User::count();
-$filtered = User::count('active = ?', [1]);
+$filtered = User::where('active', 1)->count();
 
 // Create — inserts and returns hydrated instance
 $user = User::create(['name' => 'António', 'email' => 'antonio@example.com']);
@@ -629,19 +629,19 @@ $article->trashed(); // false
 $article->forceDelete();
 
 // Include soft-deleted records
-$all     = Article::withTrashed();
-$all     = Article::withTrashed('title DESC');
+$all     = Article::withTrashed()->orderByDesc('title')->get();
 
 // Only soft-deleted records
-$trashed = Article::onlyTrashed();
-$trashed = Article::onlyTrashed('deleted_at ASC');
+$trashed = Article::onlyTrashed()->orderBy('deleted_at')->get();
 ```
 
 ### 4.6 Model Queries & Scopes
 
 `Model::query()` starts a fluent query that **returns models**. Every QueryBuilder
 method is available (`where`, `whereIn`, `whereNested`, `orderBy`, `limit`, …), global
-scopes such as `SoftDeletes` are already applied, and eager loading works.
+scopes such as `SoftDeletes` are already applied, and eager loading works. Methods that
+read can start the query without `query()`: `Post::where(…)`, `Post::whereIn(…)`,
+`Post::orderBy(…)`, `Post::paginate(…)`. Bulk writes always need it.
 
 ```php
 $posts = Post::query()

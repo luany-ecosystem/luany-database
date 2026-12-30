@@ -95,27 +95,75 @@ class ModelTest extends TestCase
 
     public function test_where_filters_correctly(): void
     {
-        $products = ProductModel::where('price < ?', [10.0]);
+        $products = ProductModel::where('price', '<', 10.0)->get();
         $this->assertCount(2, $products);
     }
 
     public function test_where_returns_empty_array_when_no_match(): void
     {
-        $this->assertSame([], ProductModel::where('name = ?', ['Nonexistent']));
+        $this->assertSame([], ProductModel::where('name', 'Nonexistent')->get());
+    }
+
+    public function test_where_starts_a_query_that_can_go_on(): void
+    {
+        $query = ProductModel::where('price', '<', 10.0);
+        $this->assertInstanceOf(\Luany\Database\ModelQuery::class, $query);
+        $this->assertCount(1, $query->orderBy('name')->limit(1)->get());
+
+        $names = [];
+        foreach (ProductModel::where('price', '<', 10.0) as $product) {
+            $names[] = $product->name;
+        }
+        $this->assertCount(2, $names, 'foreach runs the query');
+        $this->assertSame(1, ProductModel::whereRaw('LOWER(name) = ?', ['gadget'])->count());
+    }
+
+    public function test_reading_methods_start_a_query_and_bulk_writes_do_not(): void
+    {
+        $this->assertSame('Gadget', ProductModel::whereIn('name', ['Gadget', 'Ghost'])->first()?->name);
+        $this->assertCount(3, ProductModel::orderBy('name')->get());
+        $this->assertCount(2, ProductModel::paginate(2)->data);
+
+        foreach (['forceDelete', 'truncate', 'insert', 'table'] as $method) {
+            try {
+                ProductModel::{$method}('products');
+                $this->fail("{$method}() must need query()");
+            } catch (\BadMethodCallException) {
+                $this->assertSame(3, ProductModel::count());
+            }
+        }
+    }
+
+    /** SQL conditions of 1.x fail with the way out; none may run as something else. */
+    public function test_sql_conditions_of_1x_are_refused(): void
+    {
+        $calls = [
+            'where'      => fn () => ProductModel::where('name = ?', ['Gadget']),
+            'firstWhere' => fn () => ProductModel::firstWhere('name = ?', ['Gadget']),
+            'count'      => fn () => ProductModel::count('name = ?', ['Gadget']),
+        ];
+        foreach ($calls as $name => $call) {
+            try {
+                $call();
+                $this->fail("{$name}() accepted SQL");
+            } catch (\InvalidArgumentException | \ArgumentCountError $e) {
+                $this->assertStringContainsString('whereRaw(', $e->getMessage(), $name);
+            }
+        }
     }
 
     // ── firstWhere() ──────────────────────────────────────────────────────────
 
     public function test_firstWhere_returns_first_match(): void
     {
-        $product = ProductModel::firstWhere('name = ?', ['Gadget']);
+        $product = ProductModel::firstWhere('name', 'Gadget');
         $this->assertNotNull($product);
         $this->assertSame('Gadget', $product->name);
     }
 
     public function test_firstWhere_returns_null_when_no_match(): void
     {
-        $this->assertNull(ProductModel::firstWhere('name = ?', ['Ghost']));
+        $this->assertNull(ProductModel::firstWhere('name', '=', 'Ghost'));
     }
 
     // ── count() ──────────────────────────────────────────────────────────────
@@ -127,7 +175,7 @@ class ModelTest extends TestCase
 
     public function test_count_with_conditions(): void
     {
-        $this->assertSame(2, ProductModel::count('price < ?', [10.0]));
+        $this->assertSame(2, ProductModel::where('price', '<', 10.0)->count());
     }
 
     // ── create() ─────────────────────────────────────────────────────────────

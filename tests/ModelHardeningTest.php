@@ -213,9 +213,9 @@ class ModelHardeningTest extends TestCase
         $gone = HardNote::create(['account_id' => $acc->getKey(), 'body' => 'gone']);
         $gone->delete();
 
-        $this->assertCount(1, HardNote::where('account_id = ?', [$acc->getKey()]));
-        $this->assertSame(1, HardNote::count('account_id = ?', [$acc->getKey()]));
-        $this->assertSame('keep', HardNote::firstWhere('account_id = ?', [$acc->getKey()])->body);
+        $this->assertCount(1, HardNote::where('account_id', $acc->getKey())->get());
+        $this->assertSame(1, HardNote::where('account_id', $acc->getKey())->count());
+        $this->assertSame('keep', HardNote::firstWhere('account_id', $acc->getKey())->body);
         $this->assertCount(1, HardAccount::find($acc->getKey())->notes);
         $this->assertCount(1, HardAccount::with('notes')->find($acc->getKey())->notes);
         $this->assertCount(1, HardNote::query()->where('account_id', '=', $acc->getKey())->get());
@@ -229,7 +229,7 @@ class ModelHardeningTest extends TestCase
         $note->delete();
 
         // "body = 'a' OR 1=1" must not escape the deleted_at scope.
-        $this->assertCount(0, HardNote::where("body = ? OR 1 = 1", ['a']));
+        $this->assertCount(0, HardNote::whereRaw("body = ? OR 1 = 1", ['a'])->get());
     }
 
     public function test_restore_on_unsaved_model_returns_false(): void

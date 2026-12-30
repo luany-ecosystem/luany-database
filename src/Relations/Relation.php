@@ -13,8 +13,12 @@ use Luany\Database\QueryBuilder;
  * — Eager loading: Model::with('relation')    → batchLoad() (ONE query for all parents)
  * — Constraints:   with(['relation' => fn ($q) => …]) → constrain()
  * — Existence:     whereHas('relation') / withCount('relation') → existenceQuery()
+ *
+ * $post->comments() in a foreach or in JSON gives the same models as $post->comments.
+ *
+ * @implements \IteratorAggregate<int, Model>
  */
-abstract class Relation
+abstract class Relation implements \IteratorAggregate, \JsonSerializable
 {
     /** @var (\Closure(ModelQuery<Model>): mixed)|null */
     protected ?\Closure $constraint = null;
@@ -25,6 +29,18 @@ abstract class Relation
     private static int $aliasCounter = 0;
 
     abstract public function getResults(): mixed;
+
+    public function getIterator(): \Traversable
+    {
+        $results = $this->getResults();
+
+        return new \ArrayIterator(is_array($results) ? $results : array_filter([$results]));
+    }
+
+    public function jsonSerialize(): mixed
+    {
+        return $this->getResults();
+    }
 
     /**
      * @param array<int, Model> $models

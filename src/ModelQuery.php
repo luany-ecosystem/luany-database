@@ -24,9 +24,10 @@ namespace Luany\Database;
  * delete() sets deleted_at; forceDelete() removes the rows.
  *
  * @template TModel of Model
+ * @implements \IteratorAggregate<int, TModel>
  * @mixin QueryBuilder
  */
-class ModelQuery
+class ModelQuery implements \IteratorAggregate, \JsonSerializable
 {
     /** Name of the scope the SoftDeletes trait adds. */
     public const SOFT_DELETES = 'luany.soft_deletes';
@@ -410,6 +411,36 @@ class ModelQuery
     public function first(): ?Model
     {
         return $this->withQuery((clone $this->query)->limit(1))->get()[0] ?? null;
+    }
+
+    /**
+     * The first one that also matches this condition: firstWhere('email', $email).
+     *
+     * @return TModel|null
+     */
+    public function firstWhere(string $column, mixed $operator, mixed $value = null): ?Model
+    {
+        return $this->withQuery((clone $this->query)->where(...func_get_args()))->first();
+    }
+
+    /**
+     * foreach (Post::where('active', 1) as $post) runs the query, like get().
+     *
+     * @return \Traversable<int, TModel>
+     */
+    public function getIterator(): \Traversable
+    {
+        return new \ArrayIterator($this->get());
+    }
+
+    /**
+     * A query in a JSON response is its rows, like get(), and not an empty object.
+     *
+     * @return array<int, TModel>
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->get();
     }
 
     /**
