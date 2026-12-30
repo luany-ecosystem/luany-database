@@ -13,8 +13,8 @@ use Luany\Database\PaginationResult;
  *   $qb = new QueryBuilder($connection);
  *   $users = $qb->table('users')->select('id', 'name')->where('active', '=', 1)->get();
  *   $user  = $qb->table('users')->where('id', '=', 42)->first();
- *   $qb->table('users')->insert(['name' => 'João', 'email' => 'j@example.com']);
- *   $qb->table('users')->where('id', '=', 42)->update(['name' => 'João Silva']);
+ *   $qb->table('users')->insert(['name' => 'Ada', 'email' => 'ada@example.com']);
+ *   $qb->table('users')->where('id', '=', 42)->update(['name' => 'Ada Lovelace']);
  *   $qb->table('users')->where('id', '=', 42)->delete();
  *
  * Raw usage (backward-compatible):
