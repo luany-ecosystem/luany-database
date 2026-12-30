@@ -22,8 +22,8 @@ use Luany\Database\Relations\Relation;
  * Implements a lightweight ActiveRecord pattern over PDO.
  *
  * The model NEVER resolves a connection itself.
- * It receives a Connection via Model::setConnection() or
- * via the application's DatabaseServiceProvider.
+ * It receives a Connection via Model::setConnection(), which
+ * luany/framework calls from the settings in .env.
  *
  * Usage:
  *   class User extends Model
@@ -127,7 +127,7 @@ abstract class Model implements \JsonSerializable
 
     /**
      * Set the shared database connection for all models.
-     * Called by the application's DatabaseServiceProvider during boot().
+     * luany/framework calls it; without the framework, call it once at the start.
      */
     public static function setConnection(Connection|\Closure $connection): void
     {
@@ -147,7 +147,7 @@ abstract class Model implements \JsonSerializable
 
         if (static::$connection === null) {
             throw new \LogicException(
-                'No database connection set. Call Model::setConnection() in your DatabaseServiceProvider.'
+                'No database connection set. luany/framework sets it from .env; without it, call Model::setConnection($connection) first.'
             );
         }
 
